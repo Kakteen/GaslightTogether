@@ -1,4 +1,4 @@
-const STORAGE_KEY = 'starfall-volume';
+const STORAGE_KEY = 'gaslighttogether-volume';
 let context: AudioContext | null = null;
 
 export function getSoundVolume(): number {

@@ -1,7 +1,7 @@
 import { joinRoom } from 'trystero';
 import { CLIENT_VERSION, TRYSTERO_CONFIG } from './config';
 
-const DISCOVERY_ROOM = 'starfall-public-lobbies-v1';
+const DISCOVERY_ROOM = 'gaslighttogether-public-lobbies-v1';
 const ENTRY_TTL_MS = 35_000;
 
 export interface PublicListing {

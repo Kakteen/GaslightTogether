@@ -1,4 +1,4 @@
-export const APP_ID = 'kakteen/starfall-protocol';
+export const APP_ID = 'kakteen/gaslight-together';
 export const CLIENT_VERSION = '0.1.0';
 
 // Trystero configures peer ICE servers. Keep this central so operators can add TURN later.

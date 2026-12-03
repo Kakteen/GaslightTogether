@@ -14,7 +14,7 @@
   import { getSoundVolume, playUiTone, setSoundVolume } from './sound';
 
   const palette = ['#f06b55', '#4cc9a5', '#f3bd55', '#8e83f5', '#55b9e8', '#e77ec5', '#9cce69', '#e4e6df', '#c5885c', '#6685d9'];
-  let name = $state(localStorage.getItem('starfall-name') ?? 'Pilot');
+  let name = $state(localStorage.getItem('gaslighttogether-name') ?? 'Pilot');
   let codeInput = $state(location.hash.match(/join\/([A-Z0-9]{5})/i)?.[1] ?? '');
   let code = $state('');
   let color = $state(palette[0]);
@@ -197,7 +197,7 @@
   async function connect(host: boolean, requested?: string) {
     if (connection) await connection.leave();
     name = name.trim().slice(0, 18) || 'Pilot';
-    localStorage.setItem('starfall-name', name);
+    localStorage.setItem('gaslighttogether-name', name);
     const roomCode = requested?.toUpperCase() ?? createRoomCode();
     status = 'Connecting to public signaling relays…';
     try {
@@ -279,7 +279,7 @@
 </script>
 
 <svelte:head>
-  <title>{code ? `Crew ${code} · Starfall Protocol` : 'Starfall Protocol'}</title>
+  <title>{code ? `Crew ${code} · GaslightTogether` : 'GaslightTogether'}</title>
 </svelte:head>
 
 <main class="shell">
@@ -322,7 +322,7 @@
     <section class="home panel">
       <div class="brand-mark"><span></span><i></i></div>
       <p class="eyebrow">A SOCIAL DEDUCTION GAME</p>
-      <h1>STARFALL<br /><em>PROTOCOL</em></h1>
+      <h1>GASLIGHT<br /><em>TOGETHER</em></h1>
       <p class="intro">Something is moving through the dark.<br />Keep the station running. Trust your instincts.</p>
       <label class="field-label" for="pilot-name">CALLSIGN</label>
       <input id="pilot-name" maxlength="18" bind:value={name} placeholder="Enter a callsign" />

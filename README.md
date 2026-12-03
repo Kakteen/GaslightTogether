@@ -1,6 +1,6 @@
-# Starfall Protocol
+# GaslightTogether
 
-Starfall Protocol is an original, static browser game about a crew trying to keep a remote station running while hidden impostors sabotage it. It uses no Innersloth assets or trademarks and requires no app-owned server, API key, account, or paid service.
+GaslightTogether is an original, static browser game about a crew trying to keep a remote station running while hidden impostors sabotage it. It uses no Innersloth assets or trademarks and requires no app-owned server, API key, account, or paid service.
 
 ## Run locally
 
