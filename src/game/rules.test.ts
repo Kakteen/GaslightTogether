@@ -45,6 +45,10 @@ describe('14-room Skeld station map and role assignment', () => {
       ).toBe(true);
       expect(vent.links.length).toBeGreaterThan(0);
     }
+
+    expect(STATION_MAP.tasks.find((task) => task.id === 'medbay-scan')?.type).toBe('scan');
+    expect(STATION_MAP.tasks.find((task) => task.id === 'upper-engine-align')?.type).toBe('engine');
+    expect(STATION_MAP.tasks.find((task) => task.id === 'lower-engine-wires')?.type).toBe('engine');
   });
 
   it('assigns the requested number of impostors deterministically and respects forced roles', () => {

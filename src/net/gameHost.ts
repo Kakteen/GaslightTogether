@@ -175,8 +175,9 @@ export class GameHost {
       return;
     }
     if (message.type === 'hello') return;
+    const isStopInput = message.type === 'input' && message.dx === 0 && message.dy === 0;
     const last = this.lastMessages.get(peerId) ?? 0;
-    if (message.type !== 'chat' && message.type !== 'color' && now - last < 16) return;
+    if (!isStopInput && message.type !== 'chat' && message.type !== 'color' && now - last < 16) return;
     this.lastMessages.set(peerId, now);
     if (message.type === 'input') {
       const previous = this.inputs.get(peerId);

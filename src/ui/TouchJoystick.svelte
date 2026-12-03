@@ -1,109 +1,118 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
+
   let {
-    disabled = false,
     alwaysVisible = false,
+    disabled = false,
     onMove,
+    onActiveChange,
   }: {
-    disabled?: boolean;
     alwaysVisible?: boolean;
+    disabled?: boolean;
     onMove: (dx: number, dy: number) => void;
+    onActiveChange?: (active: boolean) => void;
   } = $props();
 
-  let baseEl: HTMLDivElement | undefined = $state();
-  let activePointerId: number | null = $state(null);
+  let padEl: HTMLDivElement | undefined = $state();
+  let active = $state(false);
   let knobX = $state(0);
   let knobY = $state(0);
+  let pointerId: number | null = null;
   let lastSentAt = 0;
-  let lastAngle = 0;
-  let wasMoving = false;
 
   const MAX_RADIUS = 38;
   const DEADZONE = 6;
 
   function resetStick() {
-    activePointerId = null;
+    const wasActive = active || pointerId !== null;
+    pointerId = null;
+    active = false;
     knobX = 0;
     knobY = 0;
-    if (wasMoving) {
-      wasMoving = false;
+    if (wasActive) {
+      onActiveChange?.(false);
       onMove(0, 0);
     }
+  }
+
+  function updateFromPointer(clientX: number, clientY: number, forceSend = false) {
+    if (!padEl) return;
+    const rect = padEl.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const rawX = clientX - cx;
+    const rawY = clientY - cy;
+    const dist = Math.hypot(rawX, rawY);
+
+    if (dist <= DEADZONE) {
+      knobX = rawX;
+      knobY = rawY;
+      onMove(0, 0);
+      return;
+    }
+
+    const clamped = Math.min(dist, MAX_RADIUS);
+    const nx = rawX / dist;
+    const ny = rawY / dist;
+    knobX = nx * clamped;
+    knobY = ny * clamped;
+
+    const now = performance.now();
+    if (forceSend || now - lastSentAt >= 32) {
+      lastSentAt = now;
+      onMove(nx, ny);
+    }
+  }
+
+  function handlePointerDown(event: PointerEvent) {
+    if (disabled || pointerId !== null) return;
+    event.stopPropagation();
+    event.preventDefault();
+    pointerId = event.pointerId;
+    active = true;
+    onActiveChange?.(true);
+    padEl?.setPointerCapture(event.pointerId);
+    updateFromPointer(event.clientX, event.clientY, true);
+  }
+
+  function handlePointerMove(event: PointerEvent) {
+    if (!active || event.pointerId !== pointerId) return;
+    if (disabled) {
+      resetStick();
+      return;
+    }
+    event.stopPropagation();
+    updateFromPointer(event.clientX, event.clientY);
+  }
+
+  function handlePointerUp(event: PointerEvent) {
+    if (event.pointerId !== pointerId) return;
+    event.stopPropagation();
+    if (padEl?.hasPointerCapture(event.pointerId)) {
+      padEl.releasePointerCapture(event.pointerId);
+    }
+    resetStick();
   }
 
   $effect(() => {
     if (disabled) resetStick();
   });
 
-  function updateFromPointer(clientX: number, clientY: number, force = false) {
-    if (!baseEl || disabled) return;
-    const rect = baseEl.getBoundingClientRect();
-    const centerX = rect.left + rect.width / 2;
-    const centerY = rect.top + rect.height / 2;
-    const rawDx = clientX - centerX;
-    const rawDy = clientY - centerY;
-    const dist = Math.hypot(rawDx, rawDy);
-
-    if (dist < DEADZONE) {
-      knobX = rawDx;
-      knobY = rawDy;
-      if (wasMoving) {
-        wasMoving = false;
-        onMove(0, 0);
-      }
-      return;
-    }
-
-    const clamped = Math.min(dist, MAX_RADIUS);
-    const nx = rawDx / dist;
-    const ny = rawDy / dist;
-    knobX = nx * clamped;
-    knobY = ny * clamped;
-
-    const now = performance.now();
-    const angle = Math.atan2(ny, nx);
-    const angleDiff = Math.abs(angle - lastAngle);
-    if (force || !wasMoving || now - lastSentAt >= 42 || angleDiff > 0.08) {
-      lastSentAt = now;
-      lastAngle = angle;
-      wasMoving = true;
-      onMove(Number((nx * (clamped / MAX_RADIUS)).toFixed(3)), Number((ny * (clamped / MAX_RADIUS)).toFixed(3)));
-    }
-  }
-
-  function handlePointerDown(event: PointerEvent) {
-    event.stopPropagation();
-    if (disabled) return;
-    event.preventDefault();
-    activePointerId = event.pointerId;
-    baseEl?.setPointerCapture(event.pointerId);
-    updateFromPointer(event.clientX, event.clientY, true);
-  }
-
-  function handlePointerMove(event: PointerEvent) {
-    if (activePointerId !== event.pointerId) return;
-    event.stopPropagation();
-    event.preventDefault();
-    updateFromPointer(event.clientX, event.clientY);
-  }
-
-  function handlePointerUp(event: PointerEvent) {
-    if (activePointerId !== event.pointerId) return;
-    event.stopPropagation();
-    if (baseEl?.hasPointerCapture(event.pointerId)) {
-      baseEl.releasePointerCapture(event.pointerId);
-    }
+  onDestroy(() => {
     resetStick();
-  }
+  });
 </script>
 
+<svelte:window onblur={resetStick} />
+
 <div
+  bind:this={padEl}
   class="touch-joystick"
   class:auto-only={!alwaysVisible}
-  class:active={activePointerId !== null}
+  class:active
   class:disabled
   role="application"
   aria-label="Virtual movement joystick"
-  bind:this={baseEl}
   onpointerdown={handlePointerDown}
   onpointermove={handlePointerMove}
   onpointerup={handlePointerUp}
@@ -113,7 +122,7 @@
   <div class="joystick-ring" aria-hidden="true"></div>
   <div
     class="joystick-knob"
-    style={`transform: translate(${knobX}px, ${knobY}px)`}
+    style={`transform: translate(calc(-50% + ${knobX}px), calc(-50% + ${knobY}px))`}
     aria-hidden="true"
   ></div>
 </div>
@@ -123,73 +132,66 @@
     position: absolute;
     left: 16px;
     bottom: 16px;
-    z-index: 4;
     width: 118px;
     height: 118px;
     border-radius: 50%;
-    border: 2px solid rgba(213, 223, 230, 0.34);
-    background: radial-gradient(circle, rgba(22, 31, 38, 0.56) 0%, rgba(12, 18, 24, 0.78) 100%);
-    box-shadow: 0 8px 26px rgba(0, 0, 0, 0.45);
-    display: grid;
-    place-items: center;
+    background: rgba(12, 18, 24, 0.56);
+    border: 2px solid rgba(220, 232, 240, 0.28);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    backdrop-filter: blur(4px);
+    z-index: 6;
     touch-action: none;
     user-select: none;
-    -webkit-user-select: none;
+    cursor: grab;
   }
 
   .touch-joystick.disabled {
-    opacity: 0.32;
+    opacity: 0.4;
     pointer-events: none;
   }
 
   .joystick-ring {
-    width: 74px;
-    height: 74px;
+    position: absolute;
+    inset: 16px;
     border-radius: 50%;
-    border: 1px dashed rgba(213, 223, 230, 0.25);
+    border: 1.5px dashed rgba(220, 232, 240, 0.25);
     pointer-events: none;
   }
 
   .joystick-knob {
     position: absolute;
-    width: 48px;
-    height: 48px;
+    left: 50%;
+    top: 50%;
+    width: 46px;
+    height: 46px;
     border-radius: 50%;
-    border: 2.5px solid #e2ecf2;
-    background: radial-gradient(circle at 35% 32%, #4a5a68 0%, #1d2730 100%);
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.6);
+    background: radial-gradient(circle at 32% 30%, #f4f8fb, #9eb2c2);
+    border: 2px solid rgba(10, 14, 18, 0.85);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
     pointer-events: none;
-    transition: transform 0.04s linear;
   }
 
   .touch-joystick.active .joystick-knob {
-    border-color: var(--acid);
-    box-shadow:
-      0 4px 14px rgba(0, 0, 0, 0.65),
-      0 0 0 3px rgba(195, 239, 121, 0.28);
-    transition: none;
+    background: radial-gradient(circle at 32% 30%, #ffffff, #74e0b8);
   }
 
-  @media (max-width: 860px) {
-    .touch-joystick {
-      left: 10px;
-      bottom: 10px;
-      width: 102px;
-      height: 102px;
-    }
-    .joystick-ring {
-      width: 64px;
-      height: 64px;
-    }
-    .joystick-knob {
-      width: 42px;
-      height: 42px;
-    }
-  }
-
-  @media (min-width: 861px) and (hover: hover) and (pointer: fine) {
+  @media (hover: hover) and (pointer: fine) {
     .touch-joystick.auto-only {
       display: none;
+    }
+  }
+
+  @media (max-width: 640px) {
+    .touch-joystick {
+      left: 12px;
+      bottom: 12px;
+      width: 104px;
+      height: 104px;
+    }
+
+    .joystick-knob {
+      width: 40px;
+      height: 40px;
     }
   }
 </style>

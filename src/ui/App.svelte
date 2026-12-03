@@ -85,6 +85,7 @@
   let demoMode = $state(false);
   let demoRoleChoice = $state<'random' | 'crew' | 'impostor'>('random');
   let demoBots: DemoBotController | null = null;
+  let joystickActive = $state(false);
   const peerLastSeen = new SvelteMap<string, number>();
   const peerJoinedAt = new SvelteMap<string, number>();
 
@@ -124,6 +125,7 @@
         gameSnapshot.phase === 'playing'
       ) {
         minimapOpen = !minimapOpen;
+        if (minimapOpen) move(0, 0);
       } else if (
         event.key.toLowerCase() === 'v' &&
         !settingsOpen &&
@@ -957,11 +959,25 @@
           {/if}
         </div>
 
-        <button class="map-toggle" onclick={() => (minimapOpen = !minimapOpen)}>
+        <button
+          class="map-toggle"
+          onclick={() => {
+            minimapOpen = !minimapOpen;
+            if (minimapOpen) move(0, 0);
+          }}
+        >
           {minimapOpen ? 'CLOSE MAP' : 'MAP (M)'}
         </button>
 
-        <button class="icon-action" onclick={() => (settingsOpen = true)}>SETTINGS</button>
+        <button
+          class="icon-action"
+          onclick={() => {
+            settingsOpen = true;
+            move(0, 0);
+          }}
+        >
+          SETTINGS
+        </button>
 
         <div class="task-readout">
           <span>SHARED TASKS</span>
@@ -993,6 +1009,8 @@
               isImpostor: ownRole === 'impostor',
               ventId: gameSnapshot.ventId,
               ventTimeLeftMs: gameSnapshot.ventTimeLeftMs,
+              inputDisabled: Boolean(taskOpen || minimapOpen || settingsOpen),
+              joystickActive,
               theme: THEMES[prefs.theme],
               showRoomLabels: prefs.showRoomLabels,
               reducedMotion: prefs.reducedMotion,
@@ -1008,14 +1026,15 @@
           {/if}
 
           <div class="map-label" class:with-joystick={prefs.touchPadMode === 'always'}>
-            WASD / ARROWS · CLICK TO WALK · M MAP · V VENT
+            WASD / ARROWS · M MAP · V VENT
           </div>
 
           {#if gameSnapshot.phase === 'playing' && prefs.touchPadMode !== 'off'}
             <TouchJoystick
               alwaysVisible={prefs.touchPadMode === 'always'}
-              disabled={Boolean(currentInsideVent || taskOpen || minimapOpen)}
+              disabled={Boolean(currentInsideVent || taskOpen || minimapOpen || settingsOpen)}
               onMove={move}
+              onActiveChange={(active) => (joystickActive = active)}
             />
           {/if}
 
@@ -1053,7 +1072,10 @@
                   disabled={!nearTaskStation && !canUsePowerSwitch}
                   onclick={() => {
                     if (canUsePowerSwitch) sendAction('restore');
-                    else if (nearTaskStation) taskOpen = nearTaskStation;
+                    else if (nearTaskStation) {
+                      move(0, 0);
+                      taskOpen = nearTaskStation;
+                    }
                   }}
                 >
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
@@ -1350,7 +1372,13 @@
 
           {#if gameSnapshot.phase === 'playing'}
             {#if ownRole === 'crew' && nearTaskStation}
-              <button class="action-button primary-action" onclick={() => (taskOpen = nearTaskStation)}>
+              <button
+                class="action-button primary-action"
+                onclick={() => {
+                  move(0, 0);
+                  taskOpen = nearTaskStation;
+                }}
+              >
                 DO TASK · {nearTaskStation.name}
               </button>
             {/if}

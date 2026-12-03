@@ -30,6 +30,8 @@ export interface WorldSnapshot {
   isImpostor: boolean;
   ventId?: string | null;
   ventTimeLeftMs?: number;
+  inputDisabled?: boolean;
+  joystickActive?: boolean;
   theme?: ThemeDefinition;
   showRoomLabels?: boolean;
   reducedMotion?: boolean;
@@ -91,24 +93,42 @@ export class PixiWorld {
   private readonly bodyGraphics = new Graphics();
   private keys = new Set<string>();
   private lastInput = 0;
+  private lastStopSync = 0;
   private moving = false;
-  private tapStop: number | undefined;
   private animTime = 0;
   private activeThemeId = 'aegis-orbital';
   private wallCorners: Vec2[] = [];
 
+  private static readonly MOVE_KEYS = new Set([
+    'w',
+    'a',
+    's',
+    'd',
+    'arrowup',
+    'arrowdown',
+    'arrowleft',
+    'arrowright',
+  ]);
+
   private readonly keyDown = (event: KeyboardEvent) => {
-    if (isTypingTarget(event.target)) {
+    if (this.snapshot.inputDisabled || isTypingTarget(event.target)) {
       this.clearKeys();
       return;
     }
-    this.keys.add(event.key.toLowerCase());
+    const key = event.key.toLowerCase();
+    if (!PixiWorld.MOVE_KEYS.has(key)) return;
+    this.keys.add(key);
   };
   private readonly keyUp = (event: KeyboardEvent) => {
-    this.keys.delete(event.key.toLowerCase());
+    const key = event.key.toLowerCase();
+    if (!PixiWorld.MOVE_KEYS.has(key)) return;
+    this.keys.delete(key);
   };
   private readonly onBlur = () => {
     this.clearKeys();
+  };
+  private readonly onVisibilityChange = () => {
+    if (document.hidden) this.clearKeys();
   };
 
   constructor(
@@ -148,29 +168,12 @@ export class PixiWorld {
     );
     this.darkness.setMask({ mask: this.selfMask, inverse: true });
     this.drawMap();
-    this.app.stage.eventMode = 'static';
-    this.app.stage.hitArea = this.app.screen;
-    this.app.stage.on('pointerdown', (event) => {
-      if (this.snapshot.phase !== 'playing' || this.snapshot.ventId) return;
-      const self = this.snapshot.players.find((player) => player.id === this.snapshot.selfId);
-      if (!self) return;
-      const point = this.world.toLocal(event.global);
-      const dx = point.x - self.x;
-      const dy = point.y - self.y;
-      const magnitude = Math.hypot(dx, dy) || 1;
-      this.onMove(dx / magnitude, dy / magnitude);
-      this.moving = true;
-      if (this.tapStop !== undefined) window.clearTimeout(this.tapStop);
-      this.tapStop = window.setTimeout(() => {
-        this.onMove(0, 0);
-        this.moving = false;
-        this.tapStop = undefined;
-      }, 340);
-    });
     this.app.canvas.setAttribute('aria-label', 'Top down view of The Skeld spaceship');
     window.addEventListener('keydown', this.keyDown);
-    window.addEventListener('keyup', this.keyUp);
+    window.addEventListener('keyup', this.keyUp, true);
     window.addEventListener('blur', this.onBlur);
+    window.addEventListener('contextmenu', this.onBlur);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
     this.app.ticker.add((ticker) => this.drawFrame(ticker.deltaMS));
     this.mounted = true;
   }
@@ -185,16 +188,17 @@ export class PixiWorld {
       this.drawMap();
     }
     this.labelsLayer.visible = snapshot.showRoomLabels !== false;
-    if (snapshot.phase !== 'playing' || snapshot.ventId) {
+    if (snapshot.phase !== 'playing' || snapshot.ventId || snapshot.inputDisabled) {
       this.clearKeys();
     }
   }
 
   destroy(): void {
     window.removeEventListener('keydown', this.keyDown);
-    window.removeEventListener('keyup', this.keyUp);
+    window.removeEventListener('keyup', this.keyUp, true);
     window.removeEventListener('blur', this.onBlur);
-    if (this.tapStop !== undefined) window.clearTimeout(this.tapStop);
+    window.removeEventListener('contextmenu', this.onBlur);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.actorNodes.clear();
     this.app.destroy(true, { children: true });
     this.target.replaceChildren();
@@ -954,14 +958,28 @@ export class PixiWorld {
     };
     const magnitude = Math.hypot(axes.x, axes.y);
     const now = performance.now();
-    if (this.snapshot.phase === 'playing' && !this.snapshot.ventId) {
-      if (magnitude > 0 && now - this.lastInput > 50) {
-        this.onMove(axes.x / magnitude, axes.y / magnitude);
-        this.lastInput = now;
-        this.moving = true;
-      } else if (magnitude === 0 && this.moving && this.tapStop === undefined) {
+    if (
+      this.snapshot.phase === 'playing' &&
+      !this.snapshot.ventId &&
+      !this.snapshot.inputDisabled
+    ) {
+      if (magnitude > 0) {
+        if (!this.moving || now - this.lastInput > 50) {
+          this.onMove(axes.x / magnitude, axes.y / magnitude);
+          this.lastInput = now;
+          this.moving = true;
+        }
+      } else if (this.moving) {
         this.onMove(0, 0);
         this.moving = false;
+        this.lastStopSync = now;
+      } else if (
+        !this.snapshot.joystickActive &&
+        Math.hypot(this.snapshot.input.x, this.snapshot.input.y) > 0.01 &&
+        now - this.lastStopSync > 140
+      ) {
+        this.onMove(0, 0);
+        this.lastStopSync = now;
       }
     }
 

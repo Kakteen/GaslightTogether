@@ -245,7 +245,7 @@
       "id": "medbay-scan",
       "name": "Submit MedBay scan",
       "room": "medbay",
-      "type": "calibrate",
+      "type": "scan",
       "x": 25,
       "y": 15.5
     },
@@ -253,7 +253,7 @@
       "id": "upper-engine-align",
       "name": "Align Upper Engine",
       "room": "upper-engine",
-      "type": "calibrate",
+      "type": "engine",
       "x": 10.5,
       "y": 6.5
     },
@@ -277,7 +277,7 @@
       "id": "lower-engine-wires",
       "name": "Align Lower Engine",
       "room": "lower-engine",
-      "type": "wires",
+      "type": "engine",
       "x": 10.5,
       "y": 36.5
     },

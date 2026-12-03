@@ -189,4 +189,38 @@ describe('host migration and GameHost handoff', () => {
     expect(roleMessages.get('p2')).toEqual({ role: 'impostor', allies: ['p4'] });
     expect(roleMessages.get('p4')).toEqual({ role: 'impostor', allies: ['p2'] });
   });
+
+  it('never drops zero-vector stop input packets under the 16ms rate limit', () => {
+    const host = new GameHost(
+      'p1',
+      () => roster,
+      () => {},
+      () => DEFAULT_SETTINGS,
+    );
+    host.start(1000, {
+      p1: 'crew',
+      p2: 'crew',
+      p3: 'crew',
+      p4: 'impostor',
+    });
+
+    host.receive('p2', { type: 'input', dx: 1, dy: 0, seq: 1 });
+    host.receive('p2', { type: 'input', dx: 0, dy: 0, seq: 2 });
+
+    let latestInput: { x: number; y: number } | undefined;
+    host.onSnapshot((msg) => {
+      if (msg.type === 'snapshot') latestInput = msg.input;
+    });
+    host.receive('p1', { type: 'input', dx: 1, dy: 0, seq: 1 }, 1000);
+    host.receive('p1', { type: 'input', dx: 0, dy: 0, seq: 2 }, 1001);
+    host.tick(1066);
+    host.stop();
+
+    const inputsMap = (
+      host as unknown as { inputs: Map<string, { dx: number; dy: number; seq: number }> }
+    ).inputs;
+    expect(inputsMap.get('p2')).toEqual({ dx: 0, dy: 0, seq: 2 });
+    expect(inputsMap.get('p1')).toEqual({ dx: 0, dy: 0, seq: 2 });
+    expect(latestInput).toEqual({ x: 0, y: 0 });
+  });
 });

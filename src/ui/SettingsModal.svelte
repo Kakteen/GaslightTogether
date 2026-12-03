@@ -210,8 +210,8 @@
             <span>Move crewmate or fly as a ghost</span>
           </div>
           <div class="control-item">
-            <kbd>Click</kbd> / <kbd>Tap</kbd>
-            <span>Steer directly toward cursor on the station deck</span>
+            <kbd>Touch Joystick</kbd>
+            <span>Drag the analog thumbstick to steer on touch screens</span>
           </div>
           <div class="control-item">
             <kbd>V</kbd>
