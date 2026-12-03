@@ -1,0 +1,59 @@
+export type Role = 'crew' | 'impostor';
+export type Phase = 'lobby' | 'role-reveal' | 'playing' | 'meeting' | 'ended';
+export type Vec2 = { x: number; y: number };
+
+export interface PlayerState {
+  id: string;
+  name: string;
+  color: string;
+  role: Role;
+  position: Vec2;
+  alive: boolean;
+  ready: boolean;
+  completedTasks: string[];
+  assignedTasks: string[];
+  emergencyUses: number;
+  lastActionAt: number;
+  lastSeenAt: number;
+}
+
+export interface GameSettings {
+  maxPlayers: number;
+  impostors: number;
+  speed: number;
+  vision: number;
+  killCooldown: number;
+  taskCount: number;
+  discussionSeconds: number;
+  votingSeconds: number;
+  visionSabotage: boolean;
+}
+
+export interface BodyState {
+  id: string;
+  position: Vec2;
+  reported: boolean;
+}
+
+export interface MeetingState {
+  kind: 'body' | 'emergency';
+  reporter: string;
+  phase: 'discussion' | 'voting' | 'reveal';
+  endsAt: number;
+  votes: Record<string, string | null>;
+}
+
+export interface GameState {
+  version: number;
+  phase: Phase;
+  hostId: string;
+  players: Record<string, PlayerState>;
+  bodies: BodyState[];
+  tasksTotal: number;
+  settings: GameSettings;
+  meeting: MeetingState | null;
+  completedTasks: string[];
+  sabotageEndsAt: number | null;
+  winner: 'crew' | 'impostor' | null;
+  message: string;
+}
