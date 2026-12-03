@@ -10,6 +10,10 @@ export interface Rect {
 export interface MapRoom extends Rect {
   id: string;
   name: string;
+  accent?: string;
+}
+export interface StationPoint extends Vec2 {
+  room: string;
 }
 export interface TaskPoint {
   id: string;
@@ -30,6 +34,9 @@ export interface GameMap {
   tileSize: number;
   width: number;
   height: number;
+  emergencyButton: StationPoint;
+  powerSwitch: StationPoint;
+  cafeteriaSpawns: Vec2[];
   rooms: MapRoom[];
   walkable: Rect[];
   walls: Rect[];
@@ -41,19 +48,27 @@ export const STATION_MAP: GameMap = mapData;
 export const pixelWidth = (map: GameMap) => map.width * map.tileSize;
 export const pixelHeight = (map: GameMap) => map.height * map.tileSize;
 
+export function isTileWalkable(map: GameMap, tileX: number, tileY: number): boolean {
+  return map.walkable.some(
+    (rect) => tileX >= rect.x && tileY >= rect.y && tileX < rect.x + rect.w && tileY < rect.y + rect.h,
+  );
+}
+
 export function isWalkable(map: GameMap, x: number, y: number, radius = 10): boolean {
   const tileX = x / map.tileSize;
   const tileY = y / map.tileSize;
+  if (radius <= 0) return isTileWalkable(map, tileX, tileY);
+  const r = radius / map.tileSize;
   return [
-    [tileX - radius / map.tileSize, tileY],
-    [tileX + radius / map.tileSize, tileY],
-    [tileX, tileY - radius / map.tileSize],
-    [tileX, tileY + radius / map.tileSize],
-  ].every(([px, py]) =>
-    map.walkable.some(
-      (rect) => px >= rect.x && py >= rect.y && px < rect.x + rect.w && py < rect.y + rect.h,
-    ),
-  );
+    [tileX - r, tileY],
+    [tileX + r, tileY],
+    [tileX, tileY - r],
+    [tileX, tileY + r],
+    [tileX - r * 0.7, tileY - r * 0.7],
+    [tileX + r * 0.7, tileY - r * 0.7],
+    [tileX - r * 0.7, tileY + r * 0.7],
+    [tileX + r * 0.7, tileY + r * 0.7],
+  ].every(([px, py]) => isTileWalkable(map, px, py));
 }
 
 export function roomAt(map: GameMap, pos: Vec2): MapRoom | undefined {
@@ -68,10 +83,15 @@ export function lineVisible(map: GameMap, from: Vec2, to: Vec2): boolean {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
   const distance = Math.hypot(dx, dy);
-  const steps = Math.ceil(distance / (map.tileSize / 3));
+  const steps = Math.max(1, Math.ceil(distance / (map.tileSize / 4)));
   for (let i = 1; i < steps; i += 1) {
     const t = i / steps;
-    if (!isWalkable(map, from.x + dx * t, from.y + dy * t, 0)) return false;
+    if (!isTileWalkable(map, (from.x + dx * t) / map.tileSize, (from.y + dy * t) / map.tileSize))
+      return false;
   }
   return true;
+}
+
+export function roomNameById(map: GameMap, roomId: string): string {
+  return map.rooms.find((room) => room.id === roomId)?.name ?? roomId;
 }

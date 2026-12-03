@@ -1,108 +1,284 @@
 {
-  "id": "drift-station",
-  "name": "Drift Station",
+  "id": "skeld-remix",
+  "name": "Aegis Station",
   "tileSize": 32,
-  "width": 40,
-  "height": 26,
+  "width": 61,
+  "height": 40,
+  "emergencyButton": {
+    "room": "cafeteria",
+    "x": 30,
+    "y": 20
+  },
+  "powerSwitch": {
+    "room": "electrical",
+    "x": 20.5,
+    "y": 31.5
+  },
+  "cafeteriaSpawns": [
+    { "x": 27.5, "y": 17.5 },
+    { "x": 30, "y": 16.8 },
+    { "x": 32.5, "y": 17.5 },
+    { "x": 33.4, "y": 20 },
+    { "x": 32.5, "y": 22.5 },
+    { "x": 30, "y": 23.2 },
+    { "x": 27.5, "y": 22.5 },
+    { "x": 26.6, "y": 20 },
+    { "x": 28.5, "y": 17 },
+    { "x": 31.5, "y": 23 }
+  ],
   "rooms": [
-    { "id": "bridge", "name": "Bridge", "x": 2, "y": 2, "w": 8, "h": 7 },
-    { "id": "comms", "name": "Comms", "x": 13, "y": 2, "w": 7, "h": 7 },
-    { "id": "medbay", "name": "Medbay", "x": 26, "y": 2, "w": 8, "h": 7 },
-    { "id": "reactor", "name": "Reactor", "x": 2, "y": 17, "w": 8, "h": 7 },
-    { "id": "electrical", "name": "Electrical", "x": 13, "y": 17, "w": 7, "h": 7 },
-    { "id": "storage", "name": "Storage", "x": 26, "y": 17, "w": 8, "h": 7 },
-    { "id": "observatory", "name": "Observatory", "x": 2, "y": 10, "w": 8, "h": 5 },
-    { "id": "cargo", "name": "Cargo", "x": 26, "y": 10, "w": 8, "h": 5 }
+    { "id": "cafeteria", "name": "Cafeteria", "x": 24, "y": 15, "w": 12, "h": 10, "accent": "#4cc9a5" },
+    { "id": "medbay", "name": "Medbay", "x": 25, "y": 2, "w": 10, "h": 8, "accent": "#55b9e8" },
+    { "id": "upper-engine", "name": "Upper Engine", "x": 3, "y": 3, "w": 10, "h": 8, "accent": "#f3bd55" },
+    { "id": "reactor", "name": "Reactor", "x": 2, "y": 15, "w": 8, "h": 10, "accent": "#f06b55" },
+    { "id": "security", "name": "Security", "x": 13, "y": 16, "w": 7, "h": 8, "accent": "#8e83f5" },
+    { "id": "lower-engine", "name": "Lower Engine", "x": 3, "y": 29, "w": 10, "h": 8, "accent": "#f3bd55" },
+    { "id": "electrical", "name": "Electrical", "x": 16, "y": 29, "w": 8, "h": 8, "accent": "#f3bd55" },
+    { "id": "storage", "name": "Storage", "x": 26, "y": 28, "w": 10, "h": 9, "accent": "#c5885c" },
+    { "id": "admin", "name": "Admin", "x": 38, "y": 3, "w": 8, "h": 7, "accent": "#9cce69" },
+    { "id": "weapons", "name": "Weapons", "x": 49, "y": 3, "w": 9, "h": 8, "accent": "#f06b55" },
+    { "id": "o2", "name": "O2", "x": 40, "y": 15, "w": 8, "h": 8, "accent": "#4cc9a5" },
+    { "id": "navigation", "name": "Navigation", "x": 51, "y": 14, "w": 8, "h": 10, "accent": "#55b9e8" },
+    { "id": "shields", "name": "Shields", "x": 50, "y": 28, "w": 8, "h": 8, "accent": "#6685d9" },
+    { "id": "communications", "name": "Communications", "x": 39, "y": 29, "w": 8, "h": 8, "accent": "#e77ec5" }
   ],
   "walkable": [
-    { "x": 2, "y": 2, "w": 8, "h": 7 },
-    { "x": 13, "y": 2, "w": 7, "h": 7 },
-    { "x": 26, "y": 2, "w": 8, "h": 7 },
-    { "x": 2, "y": 10, "w": 8, "h": 5 },
-    { "x": 26, "y": 10, "w": 8, "h": 5 },
-    { "x": 2, "y": 17, "w": 8, "h": 7 },
-    { "x": 13, "y": 17, "w": 7, "h": 7 },
-    { "x": 26, "y": 17, "w": 8, "h": 7 },
-    { "x": 5, "y": 9, "w": 2, "h": 8 },
-    { "x": 15, "y": 9, "w": 2, "h": 8 },
-    { "x": 29, "y": 9, "w": 2, "h": 8 },
-    { "x": 10, "y": 11, "w": 16, "h": 3 }
+    { "x": 24, "y": 15, "w": 12, "h": 10 },
+    { "x": 25, "y": 2, "w": 10, "h": 8 },
+    { "x": 3, "y": 3, "w": 10, "h": 8 },
+    { "x": 2, "y": 15, "w": 8, "h": 10 },
+    { "x": 13, "y": 16, "w": 7, "h": 8 },
+    { "x": 3, "y": 29, "w": 10, "h": 8 },
+    { "x": 16, "y": 29, "w": 8, "h": 8 },
+    { "x": 26, "y": 28, "w": 10, "h": 9 },
+    { "x": 38, "y": 3, "w": 8, "h": 7 },
+    { "x": 49, "y": 3, "w": 9, "h": 8 },
+    { "x": 40, "y": 15, "w": 8, "h": 8 },
+    { "x": 51, "y": 14, "w": 8, "h": 10 },
+    { "x": 50, "y": 28, "w": 8, "h": 8 },
+    { "x": 39, "y": 29, "w": 8, "h": 8 },
+
+    { "x": 29, "y": 10, "w": 3, "h": 5 },
+    { "x": 29, "y": 25, "w": 3, "h": 3 },
+    { "x": 20, "y": 18, "w": 4, "h": 3 },
+    { "x": 36, "y": 18, "w": 4, "h": 3 },
+    { "x": 13, "y": 5, "w": 12, "h": 3 },
+    { "x": 5, "y": 11, "w": 3, "h": 4 },
+    { "x": 10, "y": 18, "w": 3, "h": 3 },
+    { "x": 15, "y": 8, "w": 3, "h": 8 },
+    { "x": 5, "y": 25, "w": 3, "h": 4 },
+    { "x": 13, "y": 31, "w": 3, "h": 3 },
+    { "x": 16, "y": 24, "w": 3, "h": 5 },
+    { "x": 24, "y": 31, "w": 2, "h": 3 },
+    { "x": 35, "y": 5, "w": 3, "h": 3 },
+    { "x": 46, "y": 5, "w": 3, "h": 3 },
+    { "x": 41, "y": 10, "w": 3, "h": 5 },
+    { "x": 52, "y": 11, "w": 3, "h": 3 },
+    { "x": 48, "y": 18, "w": 3, "h": 3 },
+    { "x": 42, "y": 23, "w": 3, "h": 6 },
+    { "x": 52, "y": 24, "w": 3, "h": 4 },
+    { "x": 36, "y": 31, "w": 3, "h": 3 },
+    { "x": 47, "y": 31, "w": 3, "h": 3 }
   ],
-  "walls": [
-    { "x": 10, "y": 2, "w": 3, "h": 7 },
-    { "x": 20, "y": 2, "w": 6, "h": 7 },
-    { "x": 10, "y": 17, "w": 3, "h": 7 },
-    { "x": 20, "y": 17, "w": 6, "h": 7 },
-    { "x": 34, "y": 2, "w": 4, "h": 7 },
-    { "x": 34, "y": 17, "w": 4, "h": 7 }
-  ],
+  "walls": [],
   "tasks": [
     {
-      "id": "bridge-calibration",
-      "name": "Calibrate optics",
-      "room": "bridge",
-      "type": "calibrate",
-      "x": 5,
-      "y": 5
-    },
-    {
-      "id": "comms-download",
-      "name": "Download survey",
-      "room": "comms",
-      "type": "download",
-      "x": 15,
-      "y": 5
-    },
-    {
-      "id": "medbay-card",
-      "name": "Swipe access card",
-      "room": "medbay",
-      "type": "card",
-      "x": 28,
-      "y": 5
-    },
-    {
-      "id": "medbay-sequence",
-      "name": "Restore keypad",
-      "room": "medbay",
-      "type": "sequence",
-      "x": 31,
-      "y": 6
-    },
-    {
-      "id": "reactor-wires",
-      "name": "Reconnect wires",
-      "room": "reactor",
+      "id": "cafeteria-wires",
+      "name": "Fix Cafeteria wiring",
+      "room": "cafeteria",
       "type": "wires",
-      "x": 5,
-      "y": 20
+      "x": 26.5,
+      "y": 16.5
     },
     {
-      "id": "electrical-download",
-      "name": "Route power",
-      "room": "electrical",
+      "id": "medbay-scan",
+      "name": "Calibrate MedBay scanner",
+      "room": "medbay",
+      "type": "calibrate",
+      "x": 30.5,
+      "y": 4.5
+    },
+    {
+      "id": "upper-engine-align",
+      "name": "Align Upper Engine",
+      "room": "upper-engine",
+      "type": "calibrate",
+      "x": 7.5,
+      "y": 5.5
+    },
+    {
+      "id": "reactor-keypad",
+      "name": "Start Reactor sequence",
+      "room": "reactor",
+      "type": "sequence",
+      "x": 5.5,
+      "y": 19.5
+    },
+    {
+      "id": "security-download",
+      "name": "Upload Security logs",
+      "room": "security",
       "type": "download",
-      "x": 15,
-      "y": 20
+      "x": 16.5,
+      "y": 19.5
+    },
+    {
+      "id": "lower-engine-wires",
+      "name": "Patch Lower Engine",
+      "room": "lower-engine",
+      "type": "wires",
+      "x": 7.5,
+      "y": 33.5
+    },
+    {
+      "id": "electrical-panel",
+      "name": "Calibrate distributor",
+      "room": "electrical",
+      "type": "wires",
+      "x": 19.5,
+      "y": 34.5
     },
     {
       "id": "storage-card",
-      "name": "Swipe manifest",
+      "name": "Swipe cargo manifest",
       "room": "storage",
       "type": "card",
-      "x": 29,
-      "y": 20
+      "x": 31.5,
+      "y": 33.5
+    },
+    {
+      "id": "admin-card",
+      "name": "Swipe Admin card",
+      "room": "admin",
+      "type": "card",
+      "x": 42.5,
+      "y": 6.5
+    },
+    {
+      "id": "weapons-calibrate",
+      "name": "Clear asteroid optic",
+      "room": "weapons",
+      "type": "calibrate",
+      "x": 54.5,
+      "y": 6.5
+    },
+    {
+      "id": "o2-sequence",
+      "name": "Purge O2 filter",
+      "room": "o2",
+      "type": "sequence",
+      "x": 44.5,
+      "y": 18.5
+    },
+    {
+      "id": "navigation-download",
+      "name": "Chart Navigation course",
+      "room": "navigation",
+      "type": "download",
+      "x": 55.5,
+      "y": 19.5
+    },
+    {
+      "id": "shields-wires",
+      "name": "Prime Shields grid",
+      "room": "shields",
+      "type": "wires",
+      "x": 54.5,
+      "y": 32.5
+    },
+    {
+      "id": "comms-download",
+      "name": "Download Comms log",
+      "room": "communications",
+      "type": "download",
+      "x": 43.5,
+      "y": 33.5
     }
   ],
   "vents": [
-    { "id": "vent-bridge", "room": "bridge", "x": 7, "y": 6, "links": ["vent-reactor"] },
+    {
+      "id": "vent-upper-engine",
+      "room": "upper-engine",
+      "x": 4.5,
+      "y": 9.5,
+      "links": ["vent-reactor", "vent-security"]
+    },
     {
       "id": "vent-reactor",
       "room": "reactor",
-      "x": 7,
-      "y": 20,
-      "links": ["vent-bridge", "vent-storage"]
+      "x": 4.5,
+      "y": 23.5,
+      "links": ["vent-upper-engine", "vent-lower-engine"]
     },
-    { "id": "vent-storage", "room": "storage", "x": 30, "y": 20, "links": ["vent-reactor"] }
+    {
+      "id": "vent-lower-engine",
+      "room": "lower-engine",
+      "x": 4.5,
+      "y": 35.5,
+      "links": ["vent-reactor", "vent-electrical"]
+    },
+    {
+      "id": "vent-medbay",
+      "room": "medbay",
+      "x": 26.5,
+      "y": 8.5,
+      "links": ["vent-security", "vent-electrical"]
+    },
+    {
+      "id": "vent-security",
+      "room": "security",
+      "x": 14.5,
+      "y": 22.5,
+      "links": ["vent-medbay", "vent-electrical", "vent-upper-engine"]
+    },
+    {
+      "id": "vent-electrical",
+      "room": "electrical",
+      "x": 17.5,
+      "y": 35.5,
+      "links": ["vent-medbay", "vent-security", "vent-lower-engine"]
+    },
+    {
+      "id": "vent-admin",
+      "room": "admin",
+      "x": 44.5,
+      "y": 4.5,
+      "links": ["vent-cafeteria", "vent-weapons"]
+    },
+    {
+      "id": "vent-cafeteria",
+      "room": "cafeteria",
+      "x": 34.5,
+      "y": 23.5,
+      "links": ["vent-admin", "vent-o2"]
+    },
+    {
+      "id": "vent-weapons",
+      "room": "weapons",
+      "x": 56.5,
+      "y": 4.5,
+      "links": ["vent-admin", "vent-navigation"]
+    },
+    {
+      "id": "vent-o2",
+      "room": "o2",
+      "x": 46.5,
+      "y": 16.5,
+      "links": ["vent-cafeteria", "vent-navigation"]
+    },
+    {
+      "id": "vent-navigation",
+      "room": "navigation",
+      "x": 57.5,
+      "y": 22.5,
+      "links": ["vent-weapons", "vent-o2", "vent-shields"]
+    },
+    {
+      "id": "vent-shields",
+      "room": "shields",
+      "x": 56.5,
+      "y": 34.5,
+      "links": ["vent-navigation"]
+    }
   ]
 }

@@ -1,24 +1,27 @@
 import { DEFAULT_SETTINGS } from '../game/defaults';
-import { lineVisible, STATION_MAP } from '../game/map';
+import { lineVisible, roomAt, STATION_MAP } from '../game/map';
 import {
+  allAliveVoted,
   attemptKill,
   castVote,
-  castVotes,
   checkWinner,
   completeTask,
   createGameState,
-  ejectPlayer,
   movePlayer,
+  nearPowerSwitch,
+  resolveMeetingVotes,
+  resumeFromMeeting,
   startMeeting,
   travelVent,
   visiblePlayerIds,
 } from '../game/rules';
-import type { GameSettings, GameState } from '../game/types';
+import type { ChatChannel, GameSettings, GameState } from '../game/types';
 import type { LobbyPlayer, ServerMessage, ClientMessage, VisiblePlayer } from './protocol';
 import { isClientMessage } from './protocol';
 
 const TICK_MS = 66;
-const VISION_SABOTAGE_SCALE = 0.4;
+const VISION_SABOTAGE_SCALE = 0.38;
+const SABOTAGE_COOLDOWN_MS = 25_000;
 
 export class GameHost {
   private state: GameState | null = null;
@@ -53,6 +56,11 @@ export class GameHost {
     player.alive = false;
     this.inputs.delete(id);
     this.state!.message = `${player.name} lost connection and was removed.`;
+    if (this.state!.phase === 'meeting' && this.state!.meeting?.phase === 'voting') {
+      if (allAliveVoted(this.state!)) {
+        this.state!.meeting.endsAt = Math.min(this.state!.meeting.endsAt, Date.now() + 900);
+      }
+    }
     checkWinner(this.state!);
     this.publish(Date.now());
   }
@@ -73,7 +81,11 @@ export class GameHost {
       roster.map(({ id, name, color }) => ({ id, name, color })),
       settings,
     );
+    const initialDelay = Math.max(0, (settings.killCooldown - 10) * 1000);
     for (const player of Object.values(this.state.players)) {
+      if (player.role === 'impostor') {
+        player.lastActionAt = now - initialDelay;
+      }
       const allies = Object.values(this.state.players)
         .filter((other) => other.role === 'impostor' && other.id !== player.id)
         .map((other) => other.id);
@@ -114,7 +126,7 @@ export class GameHost {
     }
     if (message.type === 'hello') return;
     const last = this.lastMessages.get(peerId) ?? 0;
-    if (message.type !== 'chat' && now - last < 16) return;
+    if (message.type !== 'chat' && message.type !== 'color' && now - last < 16) return;
     this.lastMessages.set(peerId, now);
     if (message.type === 'input') {
       const previous = this.inputs.get(peerId);
@@ -124,14 +136,66 @@ export class GameHost {
     }
     if (message.type === 'chat') {
       const previousChat = this.chatTimes.get(peerId) ?? 0;
-      if (now - previousChat < 800) return;
+      if (now - previousChat < 450) return;
       this.chatTimes.set(peerId, now);
-      const player =
-        this.state?.players[peerId] ?? this.players().find((entry) => entry.id === peerId);
       const text = message.text.trim().slice(0, 240);
-      if (this.state?.phase === 'meeting' && player && !this.state.players[peerId]?.alive) return;
-      if (player && text)
-        this.sendAll({ type: 'chat', id: peerId, name: player.name, text, at: now });
+      if (!text) return;
+
+      if (!this.state) {
+        const lobbyPlayer = this.players().find((entry) => entry.id === peerId);
+        if (lobbyPlayer) {
+          this.sendToRecipients(
+            {
+              type: 'chat',
+              id: peerId,
+              name: lobbyPlayer.name,
+              color: lobbyPlayer.color,
+              text,
+              at: now,
+              channel: 'crew',
+            },
+            this.players().map((player) => player.id),
+          );
+        }
+        return;
+      }
+
+      const gamePlayer = this.state.players[peerId];
+      if (!gamePlayer) return;
+      if (!gamePlayer.alive) {
+        const ghostIds = Object.values(this.state.players)
+          .filter((player) => !player.alive)
+          .map((player) => player.id);
+        this.sendToRecipients(
+          {
+            type: 'chat',
+            id: peerId,
+            name: gamePlayer.name,
+            color: gamePlayer.color,
+            text,
+            at: now,
+            channel: 'ghost',
+          },
+          ghostIds,
+        );
+        return;
+      }
+
+      if (this.state.phase === 'meeting' || this.state.phase === 'ended') {
+        const channel: ChatChannel = 'crew';
+        this.sendToRecipients(
+          {
+            type: 'chat',
+            id: peerId,
+            name: gamePlayer.name,
+            color: gamePlayer.color,
+            text,
+            at: now,
+            channel,
+          },
+          Object.keys(this.state.players),
+        );
+      }
       return;
     }
     if (message.type === 'ready') {
@@ -152,19 +216,14 @@ export class GameHost {
       if (meeting.phase === 'discussion') {
         meeting.phase = 'voting';
         meeting.endsAt = now + state.settings.votingSeconds * 1000;
+        state.version += 1;
       } else if (meeting.phase === 'voting') {
-        meeting.phase = 'reveal';
-        const alive = Object.values(state.players)
-          .filter((player) => player.alive)
-          .map((player) => player.id);
-        ejectPlayer(state, castVotes(meeting.votes, alive));
-        if (state.winner === null) meeting.endsAt = now + 5_000;
+        resolveMeetingVotes(state, now);
       } else {
-        state.meeting = null;
-        state.phase = 'playing';
-        state.message = 'Meeting adjourned. Return to your duties.';
+        resumeFromMeeting(state, now);
+        this.lastTick = now;
+        this.inputs.clear();
       }
-      state.version += 1;
       this.publish(now);
       if (state.winner) this.stop();
       return;
@@ -175,16 +234,44 @@ export class GameHost {
     for (const [id, input] of this.inputs) {
       const player = state.players[id];
       if (!player) continue;
-      const length = Math.hypot(input.dx, input.dy) || 1;
-      const target = {
-        x: player.position.x + (input.dx / length) * state.settings.speed * (elapsed / 1000),
-        y: player.position.y + (input.dy / length) * state.settings.speed * (elapsed / 1000),
-      };
-      if (player.alive) movePlayer(state, id, target, elapsed, now);
-      else {
+      const length = Math.hypot(input.dx, input.dy);
+      if (length === 0) continue;
+      const stepX = (input.dx / length) * state.settings.speed * (elapsed / 1000);
+      const stepY = (input.dy / length) * state.settings.speed * (elapsed / 1000);
+      if (player.alive) {
+        const movedFull = movePlayer(
+          state,
+          id,
+          { x: player.position.x + stepX, y: player.position.y + stepY },
+          elapsed,
+          now,
+        );
+        if (!movedFull) {
+          const movedX =
+            Math.abs(stepX) > 0.05 &&
+            movePlayer(
+              state,
+              id,
+              { x: player.position.x + stepX, y: player.position.y },
+              elapsed,
+              now,
+            );
+          if (!movedX && Math.abs(stepY) > 0.05) {
+            movePlayer(
+              state,
+              id,
+              { x: player.position.x, y: player.position.y + stepY },
+              elapsed,
+              now,
+            );
+          }
+        }
+      } else {
+        if (stepX < -0.2) player.facing = -1;
+        else if (stepX > 0.2) player.facing = 1;
         player.position = {
-          x: Math.max(0, Math.min(STATION_MAP.width * STATION_MAP.tileSize, target.x)),
-          y: Math.max(0, Math.min(STATION_MAP.height * STATION_MAP.tileSize, target.y)),
+          x: Math.max(0, Math.min(STATION_MAP.width * STATION_MAP.tileSize, player.position.x + stepX)),
+          y: Math.max(0, Math.min(STATION_MAP.height * STATION_MAP.tileSize, player.position.y + stepY)),
         };
       }
     }
@@ -200,40 +287,51 @@ export class GameHost {
     const state = this.state;
     if (!state) return;
     if (message.action === 'kill' && message.target) attemptKill(state, id, message.target, now);
-    if (message.action === 'report' && message.target)
-      startMeeting(state, id, 'body', now, message.target);
-    if (message.action === 'emergency') startMeeting(state, id, 'emergency', now);
+    if (message.action === 'report' && message.target) {
+      if (startMeeting(state, id, 'body', now, message.target)) {
+        this.inputs.clear();
+      }
+    }
+    if (message.action === 'emergency') {
+      if (startMeeting(state, id, 'emergency', now)) {
+        this.inputs.clear();
+      }
+    }
     if (message.action === 'task' && message.taskId) completeTask(state, id, message.taskId);
     if (message.action === 'vent' && message.target) travelVent(state, id, message.target, now);
     if (message.action === 'sabotage') {
       const player = state.players[id];
       if (
+        state.phase === 'playing' &&
         player?.alive &&
         player.role === 'impostor' &&
         state.settings.visionSabotage &&
-        state.sabotageEndsAt === null
+        !state.sabotageActive &&
+        now >= state.sabotageCooldownEndsAt
       ) {
-        state.sabotageEndsAt = now + 30_000;
-        state.message = 'LIGHTS FAILURE · restore power before the timer expires';
+        state.sabotageActive = true;
+        state.message = 'LIGHTS SABOTAGED · Restore power in Electrical';
       }
     }
     if (message.action === 'restore') {
       const player = state.players[id];
-      const electrical = STATION_MAP.tasks.find((task) => task.room === 'electrical');
       if (
-        player?.role === 'crew' &&
-        electrical &&
-        state.sabotageEndsAt !== null &&
-        Math.hypot(
-          player.position.x - electrical.x * STATION_MAP.tileSize,
-          player.position.y - electrical.y * STATION_MAP.tileSize,
-        ) <= 64
+        state.phase === 'playing' &&
+        player?.alive &&
+        player.role === 'crew' &&
+        state.sabotageActive &&
+        nearPowerSwitch(player.position)
       ) {
-        state.sabotageEndsAt = null;
+        state.sabotageActive = false;
+        state.sabotageCooldownEndsAt = now + SABOTAGE_COOLDOWN_MS;
         state.message = 'Power restored. Return to your duties.';
       }
     }
-    if (message.action === 'vote') castVote(state, id, message.vote ?? null);
+    if (message.action === 'vote') {
+      if (castVote(state, id, message.vote ?? null) && allAliveVoted(state) && state.meeting) {
+        state.meeting.endsAt = Math.min(state.meeting.endsAt, now + 900);
+      }
+    }
     state.version += 1;
     this.publish(now);
   }
@@ -246,7 +344,7 @@ export class GameHost {
       const visibleIds = new Set(
         state.phase === 'meeting' || state.phase === 'ended'
           ? Object.keys(state.players)
-          : visiblePlayerIds(state, id, state.sabotageEndsAt ? VISION_SABOTAGE_SCALE : 1),
+          : visiblePlayerIds(state, id, state.sabotageActive ? VISION_SABOTAGE_SCALE : 1),
       );
       const me = state.players[id]!;
       const visible: VisiblePlayer[] = Object.values(state.players)
@@ -256,21 +354,37 @@ export class GameHost {
           name: player.name,
           color: player.color,
           alive: player.alive,
+          facing: player.facing,
           ...player.position,
         }));
       const bodies = state.bodies
         .filter((body) => {
+          if (body.reported) return false;
           if (!me.alive) return true;
           const distance = Math.hypot(
             body.position.x - me.position.x,
             body.position.y - me.position.y,
           );
+          const effectiveVision = state.sabotageActive
+            ? state.settings.vision * VISION_SABOTAGE_SCALE
+            : state.settings.vision;
           return (
-            distance <= state.settings.vision &&
+            distance <= effectiveVision &&
             lineVisible(STATION_MAP, me.position, body.position)
           );
         })
-        .map((body) => ({ id: body.id, ...body.position }));
+        .map((body) => ({ id: body.id, color: body.color, ...body.position }));
+      const killCooldownMs =
+        me.role === 'impostor'
+          ? Math.max(0, state.settings.killCooldown * 1000 - (now - me.lastActionAt))
+          : 0;
+      const sabotageCooldownMs =
+        me.role === 'impostor' ? Math.max(0, state.sabotageCooldownEndsAt - now) : 0;
+      const currentRoom = roomAt(STATION_MAP, me.position)?.name ?? 'Corridor';
+      const reporterName = state.meeting
+        ? (state.players[state.meeting.reporter]?.name ?? 'Crewmate')
+        : '';
+
       const message: ServerMessage = {
         type: 'snapshot',
         version: state.version,
@@ -281,17 +395,28 @@ export class GameHost {
         vision: me.alive
           ? state.settings.vision
           : Math.hypot(STATION_MAP.width, STATION_MAP.height) * STATION_MAP.tileSize,
-        visionScale: state.sabotageEndsAt && me.role === 'crew' ? VISION_SABOTAGE_SCALE : 1,
+        visionScale: state.sabotageActive && me.role === 'crew' && me.alive ? VISION_SABOTAGE_SCALE : 1,
         speed: state.settings.speed,
         input: { x: this.inputs.get(id)?.dx ?? 0, y: this.inputs.get(id)?.dy ?? 0 },
+        roomName: currentRoom,
         tasksDone: state.completedTasks.length,
         tasksTotal: state.tasksTotal,
         ownCompletedTasks: me.completedTasks,
+        emergencyUsesLeft: me.emergencyUses,
+        killCooldownMs,
+        sabotageCooldownMs,
+        sabotageActive: state.sabotageActive,
         meeting: state.meeting
           ? {
+              kind: state.meeting.kind,
+              reporterName,
               phase: state.meeting.phase,
               endsAt: state.meeting.endsAt,
-              votes: state.meeting.votes,
+              votedIds: Object.keys(state.meeting.votes),
+              votes: state.meeting.phase === 'reveal' ? state.meeting.votes : null,
+              ejectedId: state.meeting.ejectedId,
+              ejectedRole: state.meeting.ejectedRole,
+              outcome: state.meeting.outcome,
               players: Object.values(state.players).map(({ id: playerId, name, color, alive }) => ({
                 id: playerId,
                 name,
@@ -302,7 +427,6 @@ export class GameHost {
           : null,
         winner: state.winner,
         message: state.message,
-        sabotageEndsAt: state.sabotageEndsAt,
         ...(state.phase === 'ended'
           ? {
               revealedRoles: Object.values(state.players).map((player) => ({
@@ -316,13 +440,9 @@ export class GameHost {
       else this.send(message, id);
     }
     if (state.phase === 'ended') this.stop();
-    void now;
   }
 
-  private sendAll(message: ServerMessage): void {
-    const recipientIds = this.state
-      ? Object.keys(this.state.players)
-      : this.players().map((player) => player.id);
+  private sendToRecipients(message: ServerMessage, recipientIds: string[]): void {
     for (const id of recipientIds) {
       if (id === this.hostId) this.snapshotHandler?.(message);
       else this.send(message, id);

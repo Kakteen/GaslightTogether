@@ -1,7 +1,8 @@
-import type { GameSettings, Role, Vec2 } from '../game/types';
+import type { ChatChannel, GameSettings, MeetingOutcome, Role, Vec2 } from '../game/types';
 
 export type ClientMessage =
   | { type: 'hello'; version: string; name: string; color: string }
+  | { type: 'color'; color: string }
   | { type: 'ping'; sentAt: number }
   | { type: 'ready'; ready: boolean }
   | { type: 'input'; dx: number; dy: number; seq: number }
@@ -32,7 +33,15 @@ export type ServerMessage =
       detail: string;
     }
   | { type: 'lobby'; players: LobbyPlayer[]; hostId: string; code: string; settings?: GameSettings }
-  | { type: 'chat'; id: string; name: string; text: string; at: number }
+  | {
+      type: 'chat';
+      id: string;
+      name: string;
+      color: string;
+      text: string;
+      at: number;
+      channel: ChatChannel;
+    }
   | { type: 'role'; role: Role; allies: string[]; tasks: string[] }
   | {
       type: 'snapshot';
@@ -45,13 +54,17 @@ export type ServerMessage =
       visionScale: number;
       speed: number;
       input: Vec2;
+      roomName: string;
       tasksDone: number;
       tasksTotal: number;
       ownCompletedTasks: string[];
+      emergencyUsesLeft: number;
+      killCooldownMs: number;
+      sabotageCooldownMs: number;
+      sabotageActive: boolean;
       meeting: MeetingView | null;
       winner: string | null;
       message: string;
-      sabotageEndsAt: number | null;
       revealedRoles?: Array<{ id: string; role: Role }>;
     }
   | { type: 'host-left'; detail: string }
@@ -63,14 +76,22 @@ export interface VisiblePlayer extends Vec2 {
   name: string;
   color: string;
   alive: boolean;
+  facing: number;
 }
 export interface VisibleBody extends Vec2 {
   id: string;
+  color: string;
 }
 export interface MeetingView {
+  kind: 'body' | 'emergency';
+  reporterName: string;
   phase: 'discussion' | 'voting' | 'reveal';
   endsAt: number;
-  votes: Record<string, string | null>;
+  votedIds: string[];
+  votes: Record<string, string | null> | null;
+  ejectedId: string | null;
+  ejectedRole: Role | null;
+  outcome: MeetingOutcome | null;
   players: Array<{ id: string; name: string; color: string; alive: boolean }>;
 }
 
@@ -81,6 +102,8 @@ export interface LobbyPlayer {
   ready: boolean;
   host: boolean;
 }
+
+const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
 
 export function isClientMessage(value: unknown): value is ClientMessage {
   if (!value || typeof value !== 'object' || !('type' in value)) return false;
@@ -94,8 +117,9 @@ export function isClientMessage(value: unknown): value is ClientMessage {
       m.name.trim().length > 0 &&
       m.name.length <= 18 &&
       typeof m.color === 'string' &&
-      /^#[0-9a-f]{6}$/i.test(m.color)
+      HEX_COLOR_RE.test(m.color)
     );
+  if (m.type === 'color') return typeof m.color === 'string' && HEX_COLOR_RE.test(m.color);
   if (m.type === 'ready') return typeof m.ready === 'boolean';
   if (m.type === 'input')
     return (
@@ -175,9 +199,11 @@ export function isServerMessage(value: unknown): value is ServerMessage {
       return (
         isString(m.id) &&
         isString(m.name) &&
+        isString(m.color) &&
         isString(m.text) &&
         m.text.length <= 240 &&
-        isFinite(m.at)
+        isFinite(m.at) &&
+        (m.channel === 'crew' || m.channel === 'ghost')
       );
     case 'lobby':
       return (
@@ -203,10 +229,11 @@ export function isServerMessage(value: unknown): value is ServerMessage {
             isString(entry.id) &&
             isFinite((entry as Record<string, unknown>).x) &&
             isFinite((entry as Record<string, unknown>).y) &&
+            isString((entry as Record<string, unknown>).color) &&
             (body ||
               (isString((entry as Record<string, unknown>).name) &&
-                isString((entry as Record<string, unknown>).color) &&
-                typeof (entry as Record<string, unknown>).alive === 'boolean')),
+                typeof (entry as Record<string, unknown>).alive === 'boolean' &&
+                isFinite((entry as Record<string, unknown>).facing))),
           ),
         );
       const validMeeting =
@@ -218,6 +245,7 @@ export function isServerMessage(value: unknown): value is ServerMessage {
             String((m.meeting as Record<string, unknown>).phase),
           ) &&
           isFinite((m.meeting as Record<string, unknown>).endsAt) &&
+          isStringArray((m.meeting as Record<string, unknown>).votedIds) &&
           Array.isArray((m.meeting as Record<string, unknown>).players),
         );
       const input = m.input;
@@ -237,13 +265,17 @@ export function isServerMessage(value: unknown): value is ServerMessage {
         isFinite(m.visionScale) &&
         isFinite(m.speed) &&
         validInput &&
+        isString(m.roomName) &&
         isFinite(m.tasksDone) &&
         isFinite(m.tasksTotal) &&
         isStringArray(m.ownCompletedTasks) &&
+        isFinite(m.emergencyUsesLeft) &&
+        isFinite(m.killCooldownMs) &&
+        isFinite(m.sabotageCooldownMs) &&
+        typeof m.sabotageActive === 'boolean' &&
         validMeeting &&
         (m.winner === null || isString(m.winner)) &&
-        isString(m.message) &&
-        (m.sabotageEndsAt === null || isFinite(m.sabotageEndsAt))
+        isString(m.message)
       );
     }
     default:

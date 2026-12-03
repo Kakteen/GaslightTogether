@@ -1,5 +1,7 @@
 export type Role = 'crew' | 'impostor';
 export type Phase = 'lobby' | 'role-reveal' | 'playing' | 'meeting' | 'ended';
+export type MeetingOutcome = 'ejected' | 'tie' | 'skipped';
+export type ChatChannel = 'crew' | 'ghost';
 export type Vec2 = { x: number; y: number };
 
 export interface PlayerState {
@@ -8,12 +10,14 @@ export interface PlayerState {
   color: string;
   role: Role;
   position: Vec2;
+  facing: number;
   alive: boolean;
   ready: boolean;
   completedTasks: string[];
   assignedTasks: string[];
   emergencyUses: number;
   lastActionAt: number;
+  lastVentAt: number;
   lastSeenAt: number;
 }
 
@@ -31,6 +35,7 @@ export interface GameSettings {
 
 export interface BodyState {
   id: string;
+  color: string;
   position: Vec2;
   reported: boolean;
 }
@@ -41,6 +46,9 @@ export interface MeetingState {
   phase: 'discussion' | 'voting' | 'reveal';
   endsAt: number;
   votes: Record<string, string | null>;
+  ejectedId: string | null;
+  ejectedRole: Role | null;
+  outcome: MeetingOutcome | null;
 }
 
 export interface GameState {
@@ -53,7 +61,8 @@ export interface GameState {
   settings: GameSettings;
   meeting: MeetingState | null;
   completedTasks: string[];
-  sabotageEndsAt: number | null;
+  sabotageActive: boolean;
+  sabotageCooldownEndsAt: number;
   winner: 'crew' | 'impostor' | null;
   message: string;
 }

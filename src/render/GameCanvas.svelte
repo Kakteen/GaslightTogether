@@ -18,6 +18,17 @@
 <div class="world" bind:this={canvasHost}></div>
 
 <style>
-  .world { width: 100%; height: 100%; min-height: 340px; overflow: hidden; background: #0e1518; touch-action: none; }
-  :global(.world canvas) { display: block; width: 100%; height: 100%; }
+  .world {
+    width: 100%;
+    height: 100%;
+    min-height: 360px;
+    overflow: hidden;
+    background: #090e11;
+    touch-action: none;
+  }
+  :global(.world canvas) {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
 </style>

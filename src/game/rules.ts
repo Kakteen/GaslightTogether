@@ -1,6 +1,6 @@
 import { DEFAULT_SETTINGS } from './defaults';
 import { isWalkable, lineVisible, STATION_MAP } from './map';
-import type { GameSettings, GameState, PlayerState, Role, Vec2 } from './types';
+import type { GameSettings, GameState, MeetingOutcome, PlayerState, Role, Vec2 } from './types';
 
 export function assignRoles<T>(
   players: T[],
@@ -26,18 +26,7 @@ export function createGameState(
 ): GameState {
   const roster = assignRoles(players, Math.min(settings.impostors, players.length - 1), random);
   const taskCount = Math.min(settings.taskCount, STATION_MAP.tasks.length);
-  const spawnTiles = [
-    { x: 6, y: 12 },
-    { x: 16, y: 12 },
-    { x: 30, y: 12 },
-    { x: 6, y: 4 },
-    { x: 16, y: 4 },
-    { x: 30, y: 4 },
-    { x: 6, y: 20 },
-    { x: 16, y: 20 },
-    { x: 30, y: 20 },
-    { x: 28, y: 12 },
-  ];
+  const spawnTiles = STATION_MAP.cafeteriaSpawns;
   const crew = Object.fromEntries(
     roster.map(({ player, role }, index) => {
       const shuffledTasks = [...STATION_MAP.tasks];
@@ -45,15 +34,17 @@ export function createGameState(
         const j = Math.floor(random() * (i + 1));
         [shuffledTasks[i], shuffledTasks[j]] = [shuffledTasks[j]!, shuffledTasks[i]!];
       }
+      const spawn = spawnTiles[index % spawnTiles.length]!;
       return [
         player.id,
         {
           ...player,
           role,
           position: {
-            x: spawnTiles[index % spawnTiles.length]!.x * STATION_MAP.tileSize,
-            y: spawnTiles[index % spawnTiles.length]!.y * STATION_MAP.tileSize,
+            x: spawn.x * STATION_MAP.tileSize,
+            y: spawn.y * STATION_MAP.tileSize,
           },
+          facing: spawn.x >= STATION_MAP.emergencyButton.x ? -1 : 1,
           alive: true,
           ready: true,
           completedTasks: [],
@@ -61,6 +52,7 @@ export function createGameState(
             role === 'crew' ? shuffledTasks.slice(0, taskCount).map((task) => task.id) : [],
           emergencyUses: 1,
           lastActionAt: 0,
+          lastVentAt: 0,
           lastSeenAt: Date.now(),
         },
       ];
@@ -76,9 +68,10 @@ export function createGameState(
     settings,
     meeting: null,
     completedTasks: [],
-    sabotageEndsAt: null,
+    sabotageActive: false,
+    sabotageCooldownEndsAt: 0,
     winner: null,
-    message: 'Keep the station online.',
+    message: 'Complete your station tasks and watch for impostors.',
   };
 }
 
@@ -97,6 +90,8 @@ export function movePlayer(
   const distance = Math.hypot(dx, dy);
   if (distance > maxStep) return false;
   if (!isWalkable(STATION_MAP, target.x, target.y)) return false;
+  if (dx < -0.2) player.facing = -1;
+  else if (dx > 0.2) player.facing = 1;
   player.position = target;
   player.lastSeenAt = now;
   state.version += 1;
@@ -116,20 +111,26 @@ export function attemptKill(
     !killer ||
     !target ||
     killer.role !== 'impostor' ||
+    target.role === 'impostor' ||
     !killer.alive ||
     !target.alive ||
     killer.id === target.id
   )
     return false;
   if (now - killer.lastActionAt < state.settings.killCooldown * 1000) return false;
-  if (Math.hypot(killer.position.x - target.position.x, killer.position.y - target.position.y) > 46)
+  if (Math.hypot(killer.position.x - target.position.x, killer.position.y - target.position.y) > 52)
     return false;
   if (!lineVisible(STATION_MAP, killer.position, target.position)) return false;
   killer.lastActionAt = now;
   target.alive = false;
-  state.bodies.push({ id: target.id, position: { ...target.position }, reported: false });
+  state.bodies.push({
+    id: target.id,
+    color: target.color,
+    position: { ...target.position },
+    reported: false,
+  });
   state.version += 1;
-  checkWinner(state, now);
+  checkWinner(state);
   return true;
 }
 
@@ -146,7 +147,7 @@ export function completeTask(state: GameState, playerId: string, taskId: string)
   )
     return false;
   const target = { x: task.x * STATION_MAP.tileSize, y: task.y * STATION_MAP.tileSize };
-  if (Math.hypot(player.position.x - target.x, player.position.y - target.y) > 58) return false;
+  if (Math.hypot(player.position.x - target.x, player.position.y - target.y) > 62) return false;
   player.completedTasks.push(taskId);
   state.completedTasks.push(`${playerId}:${taskId}`);
   state.version += 1;
@@ -169,13 +170,25 @@ export function travelVent(
       Math.hypot(
         player.position.x - entry.x * STATION_MAP.tileSize,
         player.position.y - entry.y * STATION_MAP.tileSize,
-      ) <= 42,
+      ) <= 48,
   );
-  if (!atVent || !atVent.links.includes(ventId) || now - player.lastActionAt < 5_000) return false;
+  if (!atVent || !atVent.links.includes(ventId) || now - player.lastVentAt < 1_500) return false;
   player.position = { x: vent.x * STATION_MAP.tileSize, y: vent.y * STATION_MAP.tileSize };
-  player.lastActionAt = now;
+  player.lastVentAt = now;
   state.version += 1;
   return true;
+}
+
+export function nearEmergencyButton(pos: Vec2): boolean {
+  const btn = STATION_MAP.emergencyButton;
+  return (
+    Math.hypot(pos.x - btn.x * STATION_MAP.tileSize, pos.y - btn.y * STATION_MAP.tileSize) <= 68
+  );
+}
+
+export function nearPowerSwitch(pos: Vec2): boolean {
+  const sw = STATION_MAP.powerSwitch;
+  return Math.hypot(pos.x - sw.x * STATION_MAP.tileSize, pos.y - sw.y * STATION_MAP.tileSize) <= 68;
 }
 
 export function startMeeting(
@@ -191,11 +204,13 @@ export function startMeeting(
     const body = state.bodies.find((entry) => entry.id === bodyId && !entry.reported);
     if (
       !body ||
-      Math.hypot(player.position.x - body.position.x, player.position.y - body.position.y) > 58
+      Math.hypot(player.position.x - body.position.x, player.position.y - body.position.y) > 64
     )
       return false;
     body.reported = true;
   } else {
+    if (state.sabotageActive) return false;
+    if (!nearEmergencyButton(player.position)) return false;
     if (player.emergencyUses <= 0) return false;
     player.emergencyUses -= 1;
   }
@@ -206,6 +221,9 @@ export function startMeeting(
     phase: 'discussion',
     endsAt: now + state.settings.discussionSeconds * 1000,
     votes: {},
+    ejectedId: null,
+    ejectedRole: null,
+    outcome: null,
   };
   state.message =
     kind === 'body'
@@ -218,13 +236,24 @@ export function startMeeting(
 export function castVote(state: GameState, voterId: string, vote: string | null): boolean {
   const voter = state.players[voterId];
   if (state.phase !== 'meeting' || state.meeting?.phase !== 'voting' || !voter?.alive) return false;
+  if (Object.prototype.hasOwnProperty.call(state.meeting.votes, voterId)) return false;
   const alive = Object.values(state.players)
     .filter((player) => player.alive)
     .map((player) => player.id);
-  if (vote !== null && vote !== 'skip' && !alive.includes(vote)) return false;
-  state.meeting.votes[voterId] = vote;
+  const normalized = vote === null ? 'skip' : vote;
+  if (normalized !== 'skip' && !alive.includes(normalized)) return false;
+  state.meeting.votes[voterId] = normalized;
   state.version += 1;
   return true;
+}
+
+export function allAliveVoted(state: GameState): boolean {
+  if (!state.meeting) return false;
+  const alive = Object.values(state.players).filter((player) => player.alive);
+  return (
+    alive.length > 0 &&
+    alive.every((player) => Object.prototype.hasOwnProperty.call(state.meeting!.votes, player.id))
+  );
 }
 
 export function ejectPlayer(state: GameState, playerId: string | null): void {
@@ -251,28 +280,89 @@ export function visiblePlayerIds(state: GameState, observerId: string, visionSca
     .map((player) => player.id);
 }
 
-export function castVotes(votes: Record<string, string | null>, aliveIds: string[]): string | null {
+export function tallyVotes(
+  votes: Record<string, string | null>,
+  aliveIds: string[],
+): { ejectedId: string | null; outcome: MeetingOutcome } {
   const tally = new Map<string, number>();
   for (const voter of aliveIds) {
     const vote = votes[voter];
     if (vote && (aliveIds.includes(vote) || vote === 'skip'))
       tally.set(vote, (tally.get(vote) ?? 0) + 1);
   }
-  if (tally.size === 0) return null;
+  if (tally.size === 0) return { ejectedId: null, outcome: 'skipped' };
   const maxVotes = Math.max(...tally.values());
   const winners = [...tally].filter(([, count]) => count === maxVotes).map(([id]) => id);
-  return winners.length === 1 && winners[0] !== 'skip' ? winners[0]! : null;
+  if (winners.length > 1) return { ejectedId: null, outcome: 'tie' };
+  if (winners[0] === 'skip') return { ejectedId: null, outcome: 'skipped' };
+  return { ejectedId: winners[0]!, outcome: 'ejected' };
 }
 
-export function checkWinner(state: GameState, now = Date.now()): GameState['winner'] {
-  if (state.completedTasks.length >= state.tasksTotal) state.winner = 'crew';
-  else {
+export function castVotes(votes: Record<string, string | null>, aliveIds: string[]): string | null {
+  return tallyVotes(votes, aliveIds).ejectedId;
+}
+
+export function resolveMeetingVotes(state: GameState, now: number): void {
+  if (!state.meeting) return;
+  const meeting = state.meeting;
+  const alive = Object.values(state.players)
+    .filter((player) => player.alive)
+    .map((player) => player.id);
+  const { ejectedId, outcome } = tallyVotes(meeting.votes, alive);
+  const target = ejectedId ? state.players[ejectedId] : undefined;
+  meeting.phase = 'reveal';
+  meeting.ejectedId = ejectedId;
+  meeting.ejectedRole = target?.role ?? null;
+  meeting.outcome = outcome;
+  ejectPlayer(state, ejectedId);
+  if (outcome === 'ejected' && target) {
+    const remainingImpostors = Object.values(state.players).filter(
+      (player) => player.alive && player.role === 'impostor',
+    ).length;
+    state.message = `${target.name} was ejected (${target.role === 'impostor' ? 'Impostor' : 'Crew'}). ${remainingImpostors} impostor${remainingImpostors === 1 ? '' : 's'} remain.`;
+  } else if (outcome === 'tie') {
+    state.message = 'No one was ejected (Tie vote).';
+  } else {
+    state.message = 'No one was ejected (Skipped).';
+  }
+  if (state.winner === null) meeting.endsAt = now + 5_000;
+  state.version += 1;
+}
+
+export function resumeFromMeeting(state: GameState, now: number): void {
+  state.meeting = null;
+  state.phase = 'playing';
+  state.bodies = [];
+  const spawns = STATION_MAP.cafeteriaSpawns;
+  let index = 0;
+  for (const player of Object.values(state.players)) {
+    if (player.alive) {
+      const spawn = spawns[index % spawns.length]!;
+      player.position = {
+        x: spawn.x * STATION_MAP.tileSize,
+        y: spawn.y * STATION_MAP.tileSize,
+      };
+      player.facing = spawn.x >= STATION_MAP.emergencyButton.x ? -1 : 1;
+      index += 1;
+    }
+    if (player.role === 'impostor') {
+      player.lastActionAt = now;
+      player.lastVentAt = now;
+    }
+  }
+  state.message = 'Meeting adjourned. Return to your duties.';
+  state.version += 1;
+}
+
+export function checkWinner(state: GameState): GameState['winner'] {
+  if (state.tasksTotal > 0 && state.completedTasks.length >= state.tasksTotal) {
+    state.winner = 'crew';
+  } else {
     const alive = Object.values(state.players).filter((player) => player.alive);
     const impostors = alive.filter((player) => player.role === 'impostor').length;
     const crew = alive.length - impostors;
     if (impostors === 0) state.winner = 'crew';
     else if (impostors >= crew) state.winner = 'impostor';
-    if (state.sabotageEndsAt !== null && now >= state.sabotageEndsAt) state.winner = 'impostor';
   }
   if (state.winner) {
     state.phase = 'ended';
