@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
   import { setRelayConnectivity } from 'trystero';
   import { connectLobby, createRoomCode, type LobbyConnection, type PeerData } from '../net/lobby';
   import { CLIENT_VERSION } from '../net/config';
+  import { applyHostPromotion, electFallbackHost, pickRandomNextHost } from '../net/hostMigration';
   import {
     isClientMessage,
     isServerMessage,
@@ -13,15 +15,25 @@
   import GameCanvas from '../render/GameCanvas.svelte';
   import TaskPanel from './TaskPanel.svelte';
   import MinimapModal from './MinimapModal.svelte';
+  import SettingsModal from './SettingsModal.svelte';
+  import TouchJoystick from './TouchJoystick.svelte';
   import {
     nearEmergencyButton,
     nearPowerSwitch,
   } from '../game/rules';
   import { roomNameById, STATION_MAP, type TaskPoint, type VentPoint } from '../game/map';
   import { DEFAULT_SETTINGS, PLAYER_COLORS } from '../game/defaults';
-  import type { ChatChannel, GameSettings } from '../game/types';
+  import { createDemoBots, DemoBotController } from '../game/demoBots';
+  import type { ChatChannel, GameSettings, GameState, Role } from '../game/types';
   import { attachDiscovery, type PublicListing } from '../net/discovery';
-  import { getSoundVolume, playUiTone, setSoundVolume } from './sound';
+  import { getSoundVolume, playUiTone, setSoundMuted, setSoundVolume } from './sound';
+  import {
+    applyThemeToDocument,
+    loadPreferences,
+    savePreferences,
+    THEMES,
+    type AppPreferences,
+  } from './themes';
 
   interface ChatLine {
     id: string;
@@ -51,21 +63,30 @@
   let assignedTasks = $state<string[]>([]);
   let taskOpen = $state<TaskPoint | null>(null);
   let minimapOpen = $state(false);
+  let settingsOpen = $state(false);
   let localCompleted = $state<string[]>([]);
   let hostPeerId = '';
   let gameSettings = $state<GameSettings>({ ...DEFAULT_SETTINGS });
   let privateRoom = $state(false);
   let heartbeat: number | undefined;
   let clockTimer: number | undefined;
+  let exitTimer: number | undefined;
+  let hostElectionTimer: number | undefined;
   let nowMs = $state(Date.now());
   let lastPong = Date.now();
   let lastLocalChat = 0;
   let lastRecovery = 0;
   let volume = $state(getSoundVolume());
+  let prefs = $state<AppPreferences>(loadPreferences());
   let kickedPeers = $state<string[]>([]);
   let publicLobbies = $state<PublicListing[]>([]);
   let directory: ReturnType<typeof attachDiscovery> | null = null;
   let myVoteChoice = $state<string | null>(null);
+  let demoMode = $state(false);
+  let demoRoleChoice = $state<'random' | 'crew' | 'impostor'>('random');
+  let demoBots: DemoBotController | null = null;
+  const peerLastSeen = new SvelteMap<string, number>();
+  const peerJoinedAt = new SvelteMap<string, number>();
 
   let lobbyChatEl: HTMLDivElement | undefined = $state();
   let meetingChatEl: HTMLDivElement | undefined = $state();
@@ -77,28 +98,84 @@
     return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
   }
 
+  function updatePrefs(next: AppPreferences) {
+    prefs = next;
+    savePreferences(next);
+  }
+
+  function updateVolume(nextVol: number) {
+    volume = nextVol;
+    setSoundVolume(nextVol);
+  }
+
   onMount(() => {
+    applyThemeToDocument(prefs);
+    setSoundMuted(prefs.muted);
     directory = attachDiscovery((entries) => (publicLobbies = entries));
     clockTimer = window.setInterval(() => {
       nowMs = Date.now();
     }, 250);
     const onKeyDown = (event: KeyboardEvent) => {
       if (isTypingInForm(event.target)) return;
-      if (event.key.toLowerCase() === 'm' && gameSnapshot && gameSnapshot.phase === 'playing') {
+      if (
+        event.key.toLowerCase() === 'm' &&
+        !settingsOpen &&
+        gameSnapshot &&
+        gameSnapshot.phase === 'playing'
+      ) {
         minimapOpen = !minimapOpen;
+      } else if (
+        event.key.toLowerCase() === 'v' &&
+        !settingsOpen &&
+        gameSnapshot &&
+        gameSnapshot.phase === 'playing' &&
+        ownRole === 'impostor'
+      ) {
+        if (gameSnapshot.ventId) sendAction('exit-vent');
+        else if (nearbyVent()) sendAction('enter-vent');
       } else if (event.key === 'Escape') {
+        settingsOpen = false;
         minimapOpen = false;
         taskOpen = null;
       }
     };
+    const handleUnload = () => {
+      if (!connection || demoMode) return;
+      if (isHost) {
+        if (!transferHostBeforeLeave(connection)) {
+          connection.send({
+            type: 'host-left',
+            detail: 'The host ended the mission. This room is closed.',
+          });
+        }
+        directory?.announce(null);
+      } else {
+        connection.send({ type: 'leave' }, hostPeerId || undefined);
+      }
+      void connection.leave();
+    };
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('pagehide', handleUnload);
+    window.addEventListener('beforeunload', handleUnload);
     const invitedCode = location.hash.match(/join\/([A-Z0-9]{5})/i)?.[1];
     if (invitedCode) void connect(false, invitedCode);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('pagehide', handleUnload);
+      window.removeEventListener('beforeunload', handleUnload);
       if (clockTimer !== undefined) window.clearInterval(clockTimer);
+      if (heartbeat !== undefined) window.clearInterval(heartbeat);
+      if (exitTimer !== undefined) window.clearTimeout(exitTimer);
+      if (hostElectionTimer !== undefined) window.clearTimeout(hostElectionTimer);
+      demoBots?.stop();
+      simulation?.stop();
       void directory?.close();
     };
+  });
+
+  $effect(() => {
+    applyThemeToDocument(prefs);
+    setSoundMuted(prefs.muted);
   });
 
   $effect(() => {
@@ -108,10 +185,95 @@
     if (ghostChatEl) ghostChatEl.scrollTop = ghostChatEl.scrollHeight;
   });
 
+  function seedPeerTimestamps(roster: LobbyPlayer[]) {
+    const now = Date.now();
+    for (const player of roster) {
+      if (player.id !== me) {
+        peerJoinedAt.set(player.id, now);
+        peerLastSeen.set(player.id, now);
+      }
+    }
+  }
+
+  function transferHostBeforeLeave(activeConnection: LobbyConnection): boolean {
+    const activePeers = new Set(activeConnection.getPeerIds());
+    const nextHost = pickRandomNextHost(players, me, activePeers);
+    if (!nextHost) return false;
+    const updatedRoster = applyHostPromotion(players, me, nextHost.id);
+    const activeGameState = simulation?.getState() ?? null;
+    activeConnection.send(
+      {
+        type: 'host-transfer',
+        oldHostId: me,
+        newHostId: nextHost.id,
+        players: updatedRoster as unknown as import('trystero').JsonValue,
+        settings: gameSettings as unknown as import('trystero').JsonValue,
+        privateRoom,
+        gameState: activeGameState as unknown as import('trystero').JsonValue,
+      } as unknown as PeerData,
+      nextHost.id,
+    );
+    activeConnection.send({
+      type: 'host-migrated',
+      oldHostId: me,
+      newHostId: nextHost.id,
+      newHostName: nextHost.name,
+    });
+    return true;
+  }
+
+  function assumeHostRole(
+    departedHostId: string,
+    roster: LobbyPlayer[],
+    nextSettings?: GameSettings,
+    nextPrivate?: boolean,
+    restoredGame?: GameState | null,
+  ) {
+    if (hostElectionTimer !== undefined) {
+      window.clearTimeout(hostElectionTimer);
+      hostElectionTimer = undefined;
+    }
+    isHost = true;
+    hostPeerId = me;
+    players = applyHostPromotion(roster, departedHostId, me);
+    if (nextSettings) gameSettings = nextSettings;
+    if (typeof nextPrivate === 'boolean') privateRoom = nextPrivate;
+    peerLastSeen.delete(departedHostId);
+    peerJoinedAt.delete(departedHostId);
+    seedPeerTimestamps(players);
+    simulation = createHostSimulation(me);
+    if (restoredGame) {
+      simulation.resumeFromState(restoredGame, departedHostId, name);
+      status = 'Previous host left — you are now the host';
+    } else {
+      if (gameSnapshot) clearMatchUi();
+      status = 'Previous host left — you are now the host';
+    }
+    sync();
+  }
+
+  function removeDisconnectedPeer(peerId: string) {
+    if (!isHost || peerId === me) return;
+    const existed = players.some((player) => player.id === peerId);
+    peerLastSeen.delete(peerId);
+    peerJoinedAt.delete(peerId);
+    simulation?.removePlayer(peerId);
+    if (existed) {
+      players = players.filter((player) => player.id !== peerId);
+      status = 'A crewmate left the room';
+      sync();
+    }
+  }
+
   function apply(message: PeerData, sender: string) {
     if (isHost && kickedPeers.includes(sender)) return;
-    const selfMessage = sender === connection?.id;
+    const selfMessage = sender === (connection?.id ?? me);
     if (!selfMessage && (isHost ? !isClientMessage(message) : !isServerMessage(message))) return;
+    if (isHost && sender && sender !== me) {
+      const now = Date.now();
+      peerLastSeen.set(sender, now);
+      if (!peerJoinedAt.has(sender)) peerJoinedAt.set(sender, now);
+    }
     if (message.type === 'ping' && !isHost) {
       connection?.send({ type: 'pong', sentAt: Number(message.sentAt) }, sender);
       return;
@@ -120,7 +282,16 @@
       lastPong = Date.now();
       return;
     }
-    if (isHost && sender !== connection?.id && message.type !== 'hello' && message.type !== 'color') {
+    if (isHost && message.type === 'leave') {
+      removeDisconnectedPeer(sender);
+      return;
+    }
+    if (
+      isHost &&
+      sender !== (connection?.id ?? me) &&
+      message.type !== 'hello' &&
+      message.type !== 'color'
+    ) {
       simulation?.receive(sender, message);
     }
     if (isHost && message.type === 'ready') sync();
@@ -148,6 +319,9 @@
         return;
       }
       if (!players.some((p) => p.id === sender)) {
+        const now = Date.now();
+        peerLastSeen.set(sender, now);
+        peerJoinedAt.set(sender, now);
         const requested = String(message.color);
         const requestedAvailable =
           PLAYER_COLORS.includes(requested) && !players.some((player) => player.color === requested);
@@ -168,8 +342,17 @@
       }
       sync();
     } else if (message.type === 'lobby' && !isHost && Array.isArray(message.players)) {
+      if (hostElectionTimer !== undefined) {
+        window.clearTimeout(hostElectionTimer);
+        hostElectionTimer = undefined;
+      }
+      const previousHost = hostPeerId;
       players = message.players as unknown as LobbyPlayer[];
       hostPeerId = String(message.hostId);
+      if (previousHost && hostPeerId && previousHost !== hostPeerId) {
+        const elected = players.find((player) => player.id === hostPeerId);
+        if (elected) status = `${elected.name} is now the host`;
+      }
       const mine = players.find((player) => player.id === me);
       if (mine) color = mine.color;
       if (message.settings && typeof message.settings === 'object') {
@@ -185,8 +368,12 @@
       if (message.reason === 'kicked') {
         void connection?.leave();
         connection = null;
-        clearMatchUi();
+        players = [];
         code = '';
+        isHost = false;
+        chat = [];
+        clearMatchUi();
+        location.hash = '';
       }
     } else if (message.type === 'chat') {
       const entry: ChatLine = {
@@ -213,9 +400,39 @@
       if (!next.meeting || next.meeting.phase === 'discussion') {
         myVoteChoice = null;
       }
+    } else if (message.type === 'host-transfer' && !isHost) {
+      if (String(message.newHostId) !== me) return;
+      assumeHostRole(
+        String(message.oldHostId),
+        message.players as unknown as LobbyPlayer[],
+        message.settings as unknown as GameSettings,
+        Boolean(message.privateRoom),
+        (message.gameState as unknown as GameState | null | undefined) ?? null,
+      );
+    } else if (message.type === 'host-migrated' && !isHost) {
+      if (hostElectionTimer !== undefined) {
+        window.clearTimeout(hostElectionTimer);
+        hostElectionTimer = undefined;
+      }
+      const oldId = String(message.oldHostId);
+      const nextId = String(message.newHostId);
+      const nextName = String(message.newHostName);
+      players = applyHostPromotion(players, oldId, nextId);
+      hostPeerId = nextId;
+      if (nextId !== me) {
+        status = `${nextName} is now the host`;
+      }
     } else if (message.type === 'host-left') {
       status = String(message.detail);
+      void connection?.leave();
+      connection = null;
+      players = [];
+      code = '';
+      hostPeerId = '';
+      isHost = false;
+      chat = [];
       clearMatchUi();
+      location.hash = '';
     }
   }
 
@@ -243,7 +460,7 @@
   }
 
   function chooseColor(swatch: string) {
-    if (!connection) return;
+    if (!connection && !demoMode) return;
     const takenByOther = players.some((player) => player.id !== me && player.color === swatch);
     if (takenByOther) {
       status = 'That suit color is already claimed by another crewmate.';
@@ -251,9 +468,9 @@
     }
     playUiTone(620);
     if (isHost) {
-      assignPlayerColor(connection.id, swatch);
+      assignPlayerColor(me, swatch);
     } else {
-      connection.send({ type: 'color', color: swatch }, hostPeerId || undefined);
+      connection?.send({ type: 'color', color: swatch }, hostPeerId || undefined);
     }
   }
 
@@ -264,16 +481,67 @@
       (message, target) => connection?.send(message as unknown as PeerData, target),
       () => gameSettings,
     );
-    hostSim.onSnapshot((message) => apply(message as unknown as PeerData, connection?.id ?? ''));
-    hostSim.onRole((message) => apply(message as unknown as PeerData, connection?.id ?? ''));
+    hostSim.onSnapshot((message) => apply(message as unknown as PeerData, hostId));
+    hostSim.onRole((message) => apply(message as unknown as PeerData, hostId));
     return hostSim;
   }
 
+  function startDemoLobby() {
+    if (connection) {
+      void connection.leave();
+      connection = null;
+    }
+    if (heartbeat !== undefined) window.clearInterval(heartbeat);
+    heartbeat = undefined;
+    simulation?.stop();
+    demoBots?.stop();
+    demoBots = null;
+    name = name.trim().slice(0, 18) || 'Pilot';
+    localStorage.setItem('gaslighttogether-name', name);
+    demoMode = true;
+    isHost = true;
+    code = 'DEMO1';
+    me = 'demo-human';
+    hostPeerId = 'demo-human';
+    chat = [];
+    kickedPeers = [];
+    peerLastSeen.clear();
+    peerJoinedAt.clear();
+    clearMatchUi();
+    players = [
+      { id: 'demo-human', name, color, ready: true, host: true },
+      ...createDemoBots(color, 4),
+    ];
+    simulation = createHostSimulation('demo-human');
+    directory?.announce(null);
+    location.hash = '';
+    status = 'Solo Demo ready — test suit colors, lobby chat, or launch match';
+  }
+
   function startGame() {
-    if (!connection || !isHost) return;
-    simulation ??= createHostSimulation(connection.id);
-    if (simulation.start()) {
-      status = 'Mission launched';
+    if ((!connection && !demoMode) || !isHost) return;
+    simulation ??= createHostSimulation(me);
+    let forcedRoles: Record<string, Role> | undefined;
+    if (demoMode && demoRoleChoice !== 'random') {
+      const botIds = players.filter((p) => p.id !== me).map((p) => p.id);
+      if (demoRoleChoice === 'impostor') {
+        forcedRoles = Object.fromEntries([
+          [me, 'impostor' as Role],
+          ...botIds.map((id) => [id, 'crew' as Role]),
+        ]);
+      } else {
+        forcedRoles = Object.fromEntries([
+          [me, 'crew' as Role],
+          ...botIds.map((id, index) => [id, index === 0 ? ('impostor' as Role) : ('crew' as Role)]),
+        ]);
+      }
+    }
+    if (simulation.start(Date.now(), forcedRoles)) {
+      if (demoMode) {
+        demoBots = new DemoBotController(simulation, me);
+        demoBots.start();
+      }
+      status = demoMode ? 'Solo Demo launched' : 'Mission launched';
       announceRoom();
     } else {
       status = 'At least four crew are needed to launch.';
@@ -281,6 +549,8 @@
   }
 
   function returnToLobby() {
+    demoBots?.stop();
+    demoBots = null;
     if (!isHost || !simulation) {
       exitRoom();
       return;
@@ -289,25 +559,27 @@
     clearMatchUi();
     players = players.map((player) => ({
       ...player,
-      ready: player.host ? true : false,
+      ready: player.host || demoMode ? true : false,
     }));
     sync();
   }
 
   function move(dx: number, dy: number) {
     const command = { type: 'input', dx, dy, seq: ++inputSequence } as const;
-    if (!connection) return;
-    if (isHost) simulation?.receive(connection.id, command as unknown as PeerData);
-    else connection.send(command);
+    if (!connection && !demoMode) return;
+    if (isHost) simulation?.receive(me, command as unknown as PeerData);
+    else connection?.send(command, hostPeerId || undefined);
   }
 
   function sendAction(action: string, extra: Record<string, unknown> = {}) {
-    if (!connection) return;
+    if (!connection && !demoMode) return;
     playUiTone(action === 'kill' || action === 'sabotage' ? 180 : 560);
     if (isHost && action === 'kick' && typeof extra.target === 'string') {
       const target = extra.target;
       kickedPeers = [...kickedPeers, target];
-      connection.send(
+      peerLastSeen.delete(target);
+      peerJoinedAt.delete(target);
+      connection?.send(
         { type: 'error', reason: 'kicked', detail: 'The host removed you from this room.' },
         target,
       );
@@ -317,8 +589,8 @@
       return;
     }
     const message = { type: 'action', action, ...extra } as unknown as PeerData;
-    if (isHost) simulation?.receive(connection.id, message);
-    else connection.send(message, hostPeerId || undefined);
+    if (isHost) simulation?.receive(me, message);
+    else connection?.send(message, hostPeerId || undefined);
   }
 
   function castBallot(vote: string) {
@@ -389,10 +661,22 @@
     );
   }
 
+  function activeVent(): VentPoint | null {
+    const id = gameSnapshot?.ventId;
+    if (!id) return null;
+    return STATION_MAP.vents.find((candidate) => candidate.id === id) ?? null;
+  }
+
   function linkedVentsFor(vent: VentPoint): VentPoint[] {
     return vent.links
       .map((id) => STATION_MAP.vents.find((candidate) => candidate.id === id))
       .filter((candidate): candidate is VentPoint => Boolean(candidate));
+  }
+
+  function ventDirectionStyle(from: VentPoint, to: VentPoint): string {
+    const angle = Math.atan2(to.y - from.y, to.x - from.x);
+    const deg = ((angle * 180) / Math.PI).toFixed(1);
+    return `--cos:${Math.cos(angle).toFixed(4)};--sin:${Math.sin(angle).toFixed(4)};--deg:${deg}deg;`;
   }
 
   function atEmergencyTable(): boolean {
@@ -406,7 +690,7 @@
   }
 
   function sync() {
-    if (!connection) return;
+    if (!connection || demoMode) return;
     connection.send({
       type: 'lobby',
       players: players as unknown as import('trystero').JsonValue,
@@ -420,7 +704,7 @@
 
   function announceRoom() {
     directory?.announce(
-      connection && isHost && !privateRoom
+      connection && isHost && !privateRoom && !demoMode
         ? {
             code,
             name: `${name}'s crew`,
@@ -433,6 +717,13 @@
   }
 
   async function connect(host: boolean, requested?: string) {
+    demoBots?.stop();
+    demoBots = null;
+    demoMode = false;
+    if (hostElectionTimer !== undefined) {
+      window.clearTimeout(hostElectionTimer);
+      hostElectionTimer = undefined;
+    }
     if (connection) await connection.leave();
     name = name.trim().slice(0, 18) || 'Pilot';
     localStorage.setItem('gaslighttogether-name', name);
@@ -446,22 +737,65 @@
       isHost = host;
       chat = [];
       kickedPeers = [];
+      peerLastSeen.clear();
+      peerJoinedAt.clear();
+      lastPong = Date.now();
       players = [{ id: connection.id, name, color, ready: host, host }];
       simulation = host ? createHostSimulation(connection.id) : null;
       connection.onMessage(apply);
       connection.onPeerJoin((peer) => {
         status = 'Player connected';
-        if (isHost) sync();
-        else connection?.send({ type: 'hello', version: CLIENT_VERSION, name, color }, peer);
+        if (isHost) {
+          const now = Date.now();
+          peerLastSeen.set(peer, now);
+          peerJoinedAt.set(peer, now);
+          sync();
+        } else {
+          connection?.send({ type: 'hello', version: CLIENT_VERSION, name, color }, peer);
+        }
       });
       connection.onPeerLeave((peer) => {
         if (isHost) {
-          simulation?.removePlayer(peer);
-          players = players.filter((player) => player.id !== peer);
-          sync();
+          removeDisconnectedPeer(peer);
         } else if (peer === hostPeerId) {
-          status = 'Host left. This mission has ended.';
-          clearMatchUi();
+          const departedHostId = peer;
+          if (hostElectionTimer !== undefined) window.clearTimeout(hostElectionTimer);
+          hostElectionTimer = window.setTimeout(() => {
+            hostElectionTimer = undefined;
+            if (!connection || demoMode || isHost || hostPeerId !== departedHostId) return;
+            const livePeers = new Set(connection.getPeerIds());
+            const liveRoster = players.filter(
+              (player) => player.id === me || livePeers.has(player.id),
+            );
+            const nextHost = electFallbackHost(
+              liveRoster.length > 0 ? liveRoster : players,
+              departedHostId,
+              code,
+            );
+            if (!nextHost) {
+              status = 'Host left. This mission has ended.';
+              void connection.leave();
+              connection = null;
+              players = [];
+              code = '';
+              hostPeerId = '';
+              isHost = false;
+              chat = [];
+              clearMatchUi();
+              location.hash = '';
+              return;
+            }
+            players = applyHostPromotion(players, departedHostId, nextHost.id);
+            hostPeerId = nextHost.id;
+            if (nextHost.id === me) {
+              assumeHostRole(departedHostId, players);
+            } else {
+              if (gameSnapshot && gameSnapshot.phase !== 'ended') {
+                clearMatchUi();
+              }
+              status = `Host disconnected — ${nextHost.name} is now the host`;
+            }
+          }, 350);
         }
       });
       connection.onError((detail) => {
@@ -469,16 +803,32 @@
       });
       if (heartbeat !== undefined) window.clearInterval(heartbeat);
       heartbeat = window.setInterval(() => {
-        if (!connection) return;
-        if (Date.now() - lastPong > 18_000) {
+        if (!connection || demoMode) return;
+        const now = Date.now();
+        if (!isHost && now - lastPong > 18_000) {
           status = 'Connection delayed; retrying public relay signaling…';
-          if (Date.now() - lastRecovery > 20_000) {
-            lastRecovery = Date.now();
+          if (now - lastRecovery > 20_000) {
+            lastRecovery = now;
             setRelayConnectivity('online');
           }
         }
-        connection.send({ type: 'ping', sentAt: Date.now() });
-      }, 5_000);
+        if (isHost) {
+          const activePeers = new Set(connection.getPeerIds());
+          const staleIds = players
+            .filter((player) => player.id !== me)
+            .filter((player) => {
+              const joinedAt = peerJoinedAt.get(player.id) ?? now;
+              const lastSeen = peerLastSeen.get(player.id) ?? joinedAt;
+              if (now - joinedAt < 6_000) return false;
+              return !activePeers.has(player.id) || now - lastSeen > 12_000;
+            })
+            .map((player) => player.id);
+          for (const staleId of staleIds) {
+            removeDisconnectedPeer(staleId);
+          }
+        }
+        connection.send({ type: 'ping', sentAt: now });
+      }, 3_000);
       if (!host) connection.send({ type: 'hello', version: CLIENT_VERSION, name, color });
       location.hash = `join/${roomCode}`;
       status = host ? 'Room open — invite your crew' : 'Connected — waiting for lobby state';
@@ -494,13 +844,13 @@
   function sendChat(event: SubmitEvent) {
     event.preventDefault();
     const text = chatDraft.trim().slice(0, 240);
-    if (!text || !connection) return;
+    if (!text || (!connection && !demoMode)) return;
     if (Date.now() - lastLocalChat < 450) return;
     lastLocalChat = Date.now();
     if (isHost) {
-      simulation?.receive(connection.id, { type: 'chat', name, text });
+      simulation?.receive(me, { type: 'chat', name, text });
     } else {
-      connection.send({ type: 'chat', name, text }, hostPeerId || undefined);
+      connection?.send({ type: 'chat', name, text }, hostPeerId || undefined);
     }
     chatDraft = '';
   }
@@ -511,26 +861,55 @@
   }
 
   function exitRoom() {
-    if (isHost && connection) {
-      connection.send({
-        type: 'host-left',
-        detail: 'The host ended the mission. This room is closed.',
-      });
+    const activeConnection = connection;
+    const wasHost = isHost;
+    const targetHost = hostPeerId;
+    const wasDemo = demoMode;
+
+    demoBots?.stop();
+    demoBots = null;
+    demoMode = false;
+
+    if (activeConnection && !wasDemo) {
+      if (wasHost) {
+        if (!transferHostBeforeLeave(activeConnection)) {
+          activeConnection.send({
+            type: 'host-left',
+            detail: 'The host ended the mission. This room is closed.',
+          });
+        }
+      } else {
+        activeConnection.send({ type: 'leave' }, targetHost || undefined);
+      }
     }
+
     simulation?.stop();
     simulation = null;
     if (heartbeat !== undefined) window.clearInterval(heartbeat);
     heartbeat = undefined;
-    void connection?.leave();
+    if (exitTimer !== undefined) window.clearTimeout(exitTimer);
+    if (hostElectionTimer !== undefined) window.clearTimeout(hostElectionTimer);
+    hostElectionTimer = undefined;
+
     connection = null;
     players = [];
     code = '';
+    hostPeerId = '';
     isHost = false;
     chat = [];
     kickedPeers = [];
+    peerLastSeen.clear();
+    peerJoinedAt.clear();
     clearMatchUi();
-    announceRoom();
+    directory?.announce(null);
     location.hash = '';
+    status = 'Ready to connect';
+
+    if (activeConnection) {
+      exitTimer = window.setTimeout(() => {
+        void activeConnection.leave();
+      }, 90);
+    }
   }
 </script>
 
@@ -545,14 +924,28 @@
     {@const selfAlive = selfActor?.alive ?? true}
     {@const killSec = Math.ceil(gameSnapshot.killCooldownMs / 1000)}
     {@const sabotageSec = Math.ceil(gameSnapshot.sabotageCooldownMs / 1000)}
-    {@const currentVent = ownRole === 'impostor' ? nearbyVent() : null}
+    {@const ventSec = Math.ceil((gameSnapshot.ventTimeLeftMs ?? 0) / 1000)}
+    {@const currentInsideVent = ownRole === 'impostor' ? activeVent() : null}
+    {@const nearVentGrate = ownRole === 'impostor' && !currentInsideVent ? nearbyVent() : null}
+    {@const nearTaskStation = ownRole === 'crew' ? nearbyTask() : null}
+    {@const nearKillTarget =
+      selfAlive && ownRole === 'impostor' && !currentInsideVent ? nearestTarget() : null}
+    {@const nearDeadBody = selfAlive && !currentInsideVent ? nearbyBody() : null}
+    {@const canCallEmergency =
+      selfAlive &&
+      !currentInsideVent &&
+      atEmergencyTable() &&
+      !gameSnapshot.sabotageActive &&
+      gameSnapshot.emergencyUsesLeft > 0}
+    {@const canUsePowerSwitch =
+      selfAlive && ownRole === 'crew' && gameSnapshot.sabotageActive && atPowerPanel()}
     {@const visibleMeetingChat = chat.filter((line) => !selfAlive || line.channel === 'crew')}
     {@const ghostChatLines = chat.filter((line) => line.channel === 'ghost')}
 
     <section class="game-screen">
       <header class="game-header">
         <div>
-          <p class="eyebrow">AEGIS STATION · {code} · {gameSnapshot.roomName.toUpperCase()}</p>
+          <p class="eyebrow">THE SKELD · {code} · {gameSnapshot.roomName.toUpperCase()}</p>
           <h2>{gameSnapshot.phase === 'ended' ? 'Mission Complete' : gameSnapshot.roomName}</h2>
         </div>
 
@@ -565,8 +958,10 @@
         </div>
 
         <button class="map-toggle" onclick={() => (minimapOpen = !minimapOpen)}>
-          {minimapOpen ? 'CLOSE MAP' : 'STATION MAP (M)'}
+          {minimapOpen ? 'CLOSE MAP' : 'MAP (M)'}
         </button>
+
+        <button class="icon-action" onclick={() => (settingsOpen = true)}>SETTINGS</button>
 
         <div class="task-readout">
           <span>SHARED TASKS</span>
@@ -596,6 +991,12 @@
               allies,
               sabotageActive: gameSnapshot.sabotageActive,
               isImpostor: ownRole === 'impostor',
+              ventId: gameSnapshot.ventId,
+              ventTimeLeftMs: gameSnapshot.ventTimeLeftMs,
+              theme: THEMES[prefs.theme],
+              showRoomLabels: prefs.showRoomLabels,
+              reducedMotion: prefs.reducedMotion,
+              highContrastOutlines: prefs.highContrastOutlines,
             }}
             onMove={move}
           />
@@ -606,7 +1007,161 @@
             </div>
           {/if}
 
-          <div class="map-label">WASD / ARROWS TO MOVE · TAP TO WALK · M FOR MAP</div>
+          <div class="map-label" class:with-joystick={prefs.touchPadMode === 'always'}>
+            WASD / ARROWS · CLICK TO WALK · M MAP · V VENT
+          </div>
+
+          {#if gameSnapshot.phase === 'playing' && prefs.touchPadMode !== 'off'}
+            <TouchJoystick
+              alwaysVisible={prefs.touchPadMode === 'always'}
+              disabled={Boolean(currentInsideVent || taskOpen || minimapOpen)}
+              onMove={move}
+            />
+          {/if}
+
+          {#if gameSnapshot.phase === 'playing' && currentInsideVent}
+            <div class="vent-status-pill">
+              <span>IN {roomNameById(STATION_MAP, currentInsideVent.room).toUpperCase()} VENT</span>
+              <strong class:urgent={ventSec <= 5}>{ventSec}s LEFT</strong>
+            </div>
+            <div class="vent-radial-ring" aria-label="Linked vent directions">
+              {#each linkedVentsFor(currentInsideVent) as dest (dest.id)}
+                <button
+                  class="vent-arrow-btn"
+                  style={ventDirectionStyle(currentInsideVent, dest)}
+                  title={`Travel to ${roomNameById(STATION_MAP, dest.room)}`}
+                  onclick={() => {
+                    playUiTone(480);
+                    sendAction('vent', { target: dest.id });
+                  }}
+                >
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M5 10h9V6l7 6-7 6v-4H5z" />
+                  </svg>
+                  <span>{roomNameById(STATION_MAP, dest.room).toUpperCase()}</span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+
+          {#if gameSnapshot.phase === 'playing'}
+            <div class="hud-actions-dock" aria-label="Player actions">
+              {#if ownRole === 'crew'}
+                <button
+                  class="hud-btn use-btn"
+                  class:is-ready={Boolean(nearTaskStation || canUsePowerSwitch)}
+                  disabled={!nearTaskStation && !canUsePowerSwitch}
+                  onclick={() => {
+                    if (canUsePowerSwitch) sendAction('restore');
+                    else if (nearTaskStation) taskOpen = nearTaskStation;
+                  }}
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <path d="M14.7 6.3a4 4 0 0 0-5.4 5.4l-5.6 5.6a1.5 1.5 0 0 0 2.1 2.1l5.6-5.6a4 4 0 0 0 5.4-5.4l-2.3 2.3-2.1-2.1 2.3-2.3z" />
+                  </svg>
+                  <span>{canUsePowerSwitch ? 'FIX' : 'USE'}</span>
+                </button>
+              {/if}
+
+              {#if selfAlive && ownRole === 'impostor'}
+                {#if currentInsideVent}
+                  <button
+                    class="hud-btn vent-btn is-ready"
+                    onclick={() => sendAction('exit-vent')}
+                  >
+                    <span class="hud-timer-badge" class:urgent={ventSec <= 5}>{ventSec}s</span>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                      <polyline points="16 17 21 12 16 7" />
+                      <line x1="21" y1="12" x2="9" y2="12" />
+                    </svg>
+                    <span>EXIT</span>
+                  </button>
+                {:else}
+                  <button
+                    class="hud-btn vent-btn"
+                    class:is-ready={Boolean(nearVentGrate)}
+                    disabled={!nearVentGrate}
+                    onclick={() => sendAction('enter-vent')}
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                      <rect x="3" y="5" width="18" height="14" rx="2" />
+                      <line x1="8" y1="8" x2="8" y2="16" />
+                      <line x1="12" y1="8" x2="12" y2="16" />
+                      <line x1="16" y1="8" x2="16" y2="16" />
+                    </svg>
+                    <span>VENT</span>
+                  </button>
+                {/if}
+
+                {#if gameSettings.visionSabotage}
+                  <button
+                    class="hud-btn sabotage-btn"
+                    class:is-ready={!gameSnapshot.sabotageActive && sabotageSec === 0}
+                    disabled={gameSnapshot.sabotageActive || sabotageSec > 0}
+                    onclick={() => sendAction('sabotage')}
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                      <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+                    </svg>
+                    <span>SABO</span>
+                    {#if sabotageSec > 0 && !gameSnapshot.sabotageActive}
+                      <span class="hud-cooldown">{sabotageSec}</span>
+                    {/if}
+                  </button>
+                {/if}
+
+                <button
+                  class="hud-btn kill-btn"
+                  class:is-ready={killSec === 0 && Boolean(nearKillTarget)}
+                  disabled={killSec > 0 || !nearKillTarget}
+                  onclick={() => nearKillTarget && sendAction('kill', { target: nearKillTarget.id })}
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <circle cx="12" cy="12" r="8" />
+                    <line x1="12" y1="2" x2="12" y2="6" />
+                    <line x1="12" y1="18" x2="12" y2="22" />
+                    <line x1="2" y1="12" x2="6" y2="12" />
+                    <line x1="18" y1="12" x2="22" y2="12" />
+                  </svg>
+                  <span>KILL</span>
+                  {#if killSec > 0}
+                    <span class="hud-cooldown">{killSec}</span>
+                  {/if}
+                </button>
+              {/if}
+
+              {#if selfAlive}
+                <button
+                  class="hud-btn report-btn"
+                  class:is-ready={Boolean(nearDeadBody)}
+                  disabled={!nearDeadBody}
+                  onclick={() => nearDeadBody && sendAction('report', { target: nearDeadBody.id })}
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <path d="M3 11l18-5v12L3 13v-2z" />
+                    <path d="M11.6 16.8a3 3 0 1 1-5.8-1.6" />
+                  </svg>
+                  <span>REPORT</span>
+                </button>
+
+                <button
+                  class="hud-btn emergency-btn"
+                  class:is-ready={canCallEmergency}
+                  disabled={!canCallEmergency}
+                  onclick={() => sendAction('emergency')}
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <circle cx="12" cy="13" r="6" />
+                    <line x1="12" y1="3" x2="12" y2="5" />
+                    <line x1="5.5" y1="6.5" x2="7" y2="8" />
+                    <line x1="18.5" y1="6.5" x2="17" y2="8" />
+                  </svg>
+                  <span>CALL</span>
+                </button>
+              {/if}
+            </div>
+          {/if}
 
           {#if gameSnapshot.phase === 'ended'}
             <div class="end-overlay">
@@ -683,7 +1238,11 @@
                       >
                         <div class="vote-card-top">
                           <span class="avatar" style={`--player:${candidate.color}`}></span>
-                          <strong>{candidate.name}</strong>
+                          <strong
+                            class:ally-impostor={ownRole === 'impostor' && allies.includes(candidate.id)}
+                          >
+                            {candidate.name}
+                          </strong>
                           {#if !candidate.alive}
                             <span class="vote-status">OUT</span>
                           {:else if meetingInfo.votedIds.includes(candidate.id)}
@@ -790,94 +1349,25 @@
           </div>
 
           {#if gameSnapshot.phase === 'playing'}
-            {#if ownRole === 'crew' && nearbyTask()}
-              <button class="action-button primary-action" onclick={() => (taskOpen = nearbyTask())}>
-                DO TASK · {nearbyTask()?.name}
+            {#if ownRole === 'crew' && nearTaskStation}
+              <button class="action-button primary-action" onclick={() => (taskOpen = nearTaskStation)}>
+                DO TASK · {nearTaskStation.name}
               </button>
             {/if}
 
             {#if selfAlive && ownRole === 'crew' && gameSnapshot.sabotageActive}
               <button
                 class="action-button"
-                disabled={!atPowerPanel()}
+                disabled={!canUsePowerSwitch}
                 onclick={() => sendAction('restore')}
               >
-                {atPowerPanel() ? 'RESTORE POWER' : 'GO TO ELECTRICAL PANEL'}
+                {canUsePowerSwitch ? 'RESTORE POWER' : 'GO TO ELECTRICAL PANEL'}
               </button>
             {/if}
 
-            {#if selfAlive && ownRole === 'impostor'}
-              <button
-                class="action-button danger"
-                disabled={killSec > 0 || !nearestTarget()}
-                onclick={() => nearestTarget() && sendAction('kill', { target: nearestTarget()?.id })}
-              >
-                {#if killSec > 0}
-                  KILL COOLDOWN · {killSec}s
-                {:else if nearestTarget()}
-                  ELIMINATE · {nearestTarget()?.name}
-                {:else}
-                  NO TARGET IN RANGE
-                {/if}
-              </button>
-
-              {#if currentVent}
-                <div class="vent-picker">
-                  <span>VENT FROM {roomNameById(STATION_MAP, currentVent.room).toUpperCase()}</span>
-                  {#each linkedVentsFor(currentVent) as dest (dest.id)}
-                    <button
-                      class="vent-dest"
-                      onclick={() => sendAction('vent', { target: dest.id })}
-                    >
-                      VENT TO {roomNameById(STATION_MAP, dest.room).toUpperCase()} →
-                    </button>
-                  {/each}
-                </div>
-              {/if}
-
-              {#if gameSettings.visionSabotage}
-                <button
-                  class="action-button danger"
-                  disabled={gameSnapshot.sabotageActive || sabotageSec > 0}
-                  onclick={() => sendAction('sabotage')}
-                >
-                  {#if gameSnapshot.sabotageActive}
-                    LIGHTS ALREADY OUT
-                  {:else if sabotageSec > 0}
-                    SABOTAGE · {sabotageSec}s
-                  {:else}
-                    SABOTAGE LIGHTS
-                  {/if}
-                </button>
-              {/if}
-            {/if}
-
-            {#if selfAlive && nearbyBody()}
-              <button
-                class="action-button primary-action"
-                onclick={() => sendAction('report', { target: nearbyBody()?.id })}
-              >
-                REPORT BODY
-              </button>
-            {/if}
-
-            {#if selfAlive}
-              <button
-                class="action-button"
-                disabled={!atEmergencyTable() ||
-                  gameSnapshot.sabotageActive ||
-                  gameSnapshot.emergencyUsesLeft <= 0}
-                onclick={() => sendAction('emergency')}
-              >
-                {#if gameSnapshot.sabotageActive}
-                  MEETING BLOCKED (LIGHTS OUT)
-                {:else if gameSnapshot.emergencyUsesLeft <= 0}
-                  NO EMERGENCY USES LEFT
-                {:else if !atEmergencyTable()}
-                  EMERGENCY · AT CAFETERIA TABLE
-                {:else}
-                  CALL EMERGENCY MEETING
-                {/if}
+            {#if selfAlive && ownRole === 'impostor' && currentInsideVent}
+              <button class="action-button primary-action" onclick={() => sendAction('exit-vent')}>
+                EXIT VENT · {ventSec}s
               </button>
             {/if}
           {/if}
@@ -901,34 +1391,6 @@
               </form>
             </div>
           {/if}
-
-          <div class="touch-pad">
-            <span>MOVE</span>
-            <div class="pad-row">
-              <button
-                onpointerdown={() => move(0, -1)}
-                onpointerup={() => move(0, 0)}
-                onpointercancel={() => move(0, 0)}>↑</button
-              >
-            </div>
-            <div class="pad-row">
-              <button
-                onpointerdown={() => move(-1, 0)}
-                onpointerup={() => move(0, 0)}
-                onpointercancel={() => move(0, 0)}>←</button
-              >
-              <button
-                onpointerdown={() => move(0, 1)}
-                onpointerup={() => move(0, 0)}
-                onpointercancel={() => move(0, 0)}>↓</button
-              >
-              <button
-                onpointerdown={() => move(1, 0)}
-                onpointerup={() => move(0, 0)}
-                onpointercancel={() => move(0, 0)}>→</button
-              >
-            </div>
-          </div>
 
           <button class="exit" onclick={exitRoom}>LEAVE MISSION ↗</button>
         </aside>
@@ -954,13 +1416,16 @@
         />
       {/if}
     </section>
-  {:else if !connection}
+  {:else if !connection && !demoMode}
     <section class="home panel">
-      <div class="brand-mark"><span></span><i></i></div>
+      <div class="home-top-row">
+        <div class="brand-mark"><span></span><i></i></div>
+        <button class="icon-action" onclick={() => (settingsOpen = true)}>SETTINGS & THEMES</button>
+      </div>
       <p class="eyebrow">MULTIPLAYER SOCIAL DEDUCTION</p>
       <h1>GASLIGHT<br /><em>TOGETHER</em></h1>
       <p class="intro">
-        Something is moving through the dark.<br />Keep Aegis Station running. Trust your instincts.
+        Something is moving through the dark.<br />Keep The Skeld running. Trust your instincts.
       </p>
 
       <label class="field-label" for="pilot-name">CALLSIGN</label>
@@ -984,20 +1449,9 @@
         </button>
       </div>
 
-      <label class="volume-setting" for="interface-volume">
-        <span>INTERFACE AUDIO</span>
-        <strong>{Math.round(volume * 100)}%</strong>
-      </label>
-      <input
-        id="interface-volume"
-        class="volume-slider"
-        type="range"
-        min="0"
-        max="1"
-        step="0.01"
-        bind:value={volume}
-        oninput={() => setSoundVolume(volume)}
-      />
+      <div class="home-utility-row">
+        <button class="demo-chip-btn" onclick={startDemoLobby}>SOLO DEMO ↗</button>
+      </div>
 
       <div class="public-browser">
         <div class="manifest-title">
@@ -1035,17 +1489,46 @@
     <section class="lobby panel">
       <header class="lobby-head">
         <div>
-          <p class="eyebrow">CREW MANIFEST</p>
-          <h2>ROOM <em>{code}</em></h2>
+          <p class="eyebrow">{demoMode ? 'LOCAL PRACTICE SANDBOX' : 'CREW MANIFEST'}</p>
+          <h2>{demoMode ? 'SOLO ' : 'ROOM '}<em>{code}</em></h2>
         </div>
-        <button class="exit" onclick={exitRoom}>LEAVE ↗</button>
+        <div class="lobby-head-actions">
+          <button class="icon-action" onclick={() => (settingsOpen = true)}>SETTINGS</button>
+          <button class="exit" onclick={exitRoom}>LEAVE ↗</button>
+        </div>
       </header>
 
-      <button class="invite" onclick={copyInvite}>
-        <span>INVITE LINK</span>
-        <strong>#{`/join/${code}`}</strong>
-        <b>↗</b>
-      </button>
+      {#if demoMode}
+        <div class="demo-banner">
+          <span>Demo bots simulate tasks, meetings, votes, and sabotage locally.</span>
+          <div class="demo-role-toggle" role="group" aria-label="Demo role selection">
+            <button
+              class:active={demoRoleChoice === 'random'}
+              onclick={() => (demoRoleChoice = 'random')}
+            >
+              RANDOM
+            </button>
+            <button
+              class:active={demoRoleChoice === 'crew'}
+              onclick={() => (demoRoleChoice = 'crew')}
+            >
+              CREWMATE
+            </button>
+            <button
+              class:active={demoRoleChoice === 'impostor'}
+              onclick={() => (demoRoleChoice = 'impostor')}
+            >
+              IMPOSTOR
+            </button>
+          </div>
+        </div>
+      {:else}
+        <button class="invite" onclick={copyInvite}>
+          <span>INVITE LINK</span>
+          <strong>#{`/join/${code}`}</strong>
+          <b>↗</b>
+        </button>
+      {/if}
 
       <div class="lobby-color-section">
         <div class="color-header">
@@ -1098,6 +1581,12 @@
             KILL COOLDOWN
             <select bind:value={gameSettings.killCooldown} disabled={!isHost} onchange={sync}>
               {#each [15, 20, 24, 30, 40] as n (n)}<option value={n}>{n}s</option>{/each}
+            </select>
+          </label>
+          <label>
+            VENT DURATION
+            <select bind:value={gameSettings.ventSeconds} disabled={!isHost} onchange={sync}>
+              {#each [10, 15, 20, 30, 45] as n (n)}<option value={n}>{n}s</option>{/each}
             </select>
           </label>
           <label>
@@ -1226,7 +1715,17 @@
       <p class="status">● {status}</p>
     </section>
   {/if}
+  {#if settingsOpen}
+    <SettingsModal
+      {prefs}
+      {volume}
+      onUpdatePrefs={updatePrefs}
+      onUpdateVolume={updateVolume}
+      onClose={() => (settingsOpen = false)}
+    />
+  {/if}
+
   <footer>
-    <span>SP / 01</span><span>AEGIS STATION · 14-ROOM SECTOR</span><span>BUILD {CLIENT_VERSION}</span>
+    <span>SP / 01</span><span>THE SKELD · 14-ROOM STARSHIP</span><span>BUILD {CLIENT_VERSION}</span>
   </footer>
 </main>

@@ -10,6 +10,7 @@ export type LobbyConnection = {
   onPeerJoin: (callback: (peerId: string) => void) => void;
   onPeerLeave: (callback: (peerId: string) => void) => void;
   onError: (callback: (message: string) => void) => void;
+  getPeerIds: () => string[];
   leave: () => Promise<void>;
 };
 
@@ -41,6 +42,7 @@ export async function connectLobby(code: string): Promise<LobbyConnection> {
     onPeerJoin: (callback) => (joinCallback = callback),
     onPeerLeave: (callback) => (leaveCallback = callback),
     onError: (callback) => (errorCallback = callback),
+    getPeerIds: () => Object.keys(room.getPeers()),
     leave: () => room.leave(),
   };
 }

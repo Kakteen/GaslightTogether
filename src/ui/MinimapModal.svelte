@@ -44,8 +44,8 @@
   >
     <header>
       <div>
-        <p class="eyebrow">AEGIS STATION · SCHEMATIC</p>
-        <h3 id="minimap-title">Station Map</h3>
+        <p class="eyebrow">THE SKELD · SCHEMATIC</p>
+        <h3 id="minimap-title">Spaceship Map</h3>
       </div>
       <button class="close-btn" aria-label="Close map" onclick={onClose}>×</button>
     </header>
@@ -54,9 +54,31 @@
       class="minimap-svg"
       viewBox={`0 0 ${STATION_MAP.width} ${STATION_MAP.height}`}
       role="img"
-      aria-label="14-room station schematic"
+      aria-label="Classic 14-room Skeld schematic"
     >
-      <rect width={STATION_MAP.width} height={STATION_MAP.height} fill="#0a1012" rx="1.2" />
+      <rect width={STATION_MAP.width} height={STATION_MAP.height} fill="var(--input-bg)" rx="1.2" />
+
+      {#if STATION_MAP.hullPolygon}
+        <polygon
+          points={STATION_MAP.hullPolygon.map((pt) => `${pt.x},${pt.y}`).join(' ')}
+          fill="var(--surface)"
+          stroke="var(--line)"
+          stroke-width="0.45"
+          stroke-linejoin="round"
+        />
+      {/if}
+
+      {#each STATION_MAP.thrusters ?? [] as thr, i (`thr-${i}`)}
+        <rect
+          x={thr.x - 1.1}
+          y={thr.y - thr.h / 2}
+          width="1.1"
+          height={thr.h}
+          rx="0.2"
+          fill="var(--muted)"
+          fill-opacity="0.55"
+        />
+      {/each}
 
       {#each STATION_MAP.walkable as rect, i (`w-${i}`)}
         <rect
@@ -64,8 +86,8 @@
           y={rect.y}
           width={rect.w}
           height={rect.h}
-          fill="#223034"
-          stroke="#465854"
+          fill="var(--surface-alt)"
+          stroke="var(--line)"
           stroke-width="0.22"
         />
       {/each}
@@ -76,10 +98,10 @@
           y={room.y + 0.15}
           width={room.w - 0.3}
           height={room.h - 0.3}
-          fill={room.accent ?? '#c3ef79'}
-          fill-opacity="0.08"
-          stroke={room.accent ?? '#c3ef79'}
-          stroke-opacity="0.35"
+          fill={room.accent ?? 'var(--acid)'}
+          fill-opacity="0.1"
+          stroke={room.accent ?? 'var(--acid)'}
+          stroke-opacity="0.4"
           stroke-width="0.18"
         />
         <text
@@ -89,7 +111,7 @@
           font-size="1.25"
           font-family="JetBrains Mono, monospace"
           font-weight="600"
-          fill="#d6e2db"
+          fill="var(--text-strong)"
         >
           {room.name.toUpperCase()}
         </text>
@@ -111,9 +133,9 @@
           cx={STATION_MAP.powerSwitch.x}
           cy={STATION_MAP.powerSwitch.y}
           r="1.3"
-          fill="#f06b55"
+          fill="var(--coral)"
           fill-opacity="0.35"
-          stroke="#f06b55"
+          stroke="var(--coral)"
           stroke-width="0.3"
         />
       {/if}
@@ -124,12 +146,12 @@
           cx={task.x}
           cy={task.y}
           r="0.95"
-          fill="#c3ef79"
+          fill="var(--acid)"
           fill-opacity="0.25"
-          stroke="#c3ef79"
+          stroke="var(--acid)"
           stroke-width="0.26"
         />
-        <circle cx={task.x} cy={task.y} r="0.45" fill="#c3ef79" />
+        <circle cx={task.x} cy={task.y} r="0.45" fill="var(--acid)" />
       {/each}
 
       <!-- Self marker -->
@@ -170,7 +192,8 @@
     position: fixed;
     inset: 0;
     z-index: 25;
-    background: rgba(5, 9, 11, 0.84);
+    background: rgba(5, 9, 11, 0.78);
+    backdrop-filter: blur(4px);
     display: grid;
     place-items: center;
     padding: 18px;
@@ -178,10 +201,11 @@
   .minimap-card {
     width: min(100%, 760px);
     padding: 20px 22px;
-    border: 1px solid #44554f;
+    border: 1px solid var(--line);
     border-radius: 14px;
-    background: #141e20;
-    box-shadow: 0 24px 90px rgba(0, 0, 0, 0.72);
+    background: var(--panel);
+    color: var(--text);
+    box-shadow: 0 24px 90px rgba(0, 0, 0, 0.55);
   }
   .minimap-card header {
     display: flex;
@@ -193,27 +217,28 @@
     margin: 0;
     font-family: var(--display);
     font-size: 22px;
+    color: var(--text-strong);
   }
   .close-btn {
     min-width: 40px;
     min-height: 40px;
-    border: 1px solid #44554f;
+    border: 1px solid var(--line);
     border-radius: 8px;
-    background: #1b2729;
-    color: #e6eee7;
+    background: var(--surface);
+    color: var(--text-strong);
     font-size: 20px;
   }
   .minimap-svg {
     width: 100%;
     height: auto;
     border-radius: 10px;
-    border: 1px solid #303f3c;
+    border: 1px solid var(--line);
     display: block;
   }
   .minimap-legend {
     margin-top: 12px;
     font-size: 12px;
-    color: #b5c3bc;
+    color: var(--text);
   }
   .legend-title {
     margin: 0 0 8px;
@@ -224,11 +249,11 @@
   }
   .legend-note {
     margin: 0;
-    color: #aab8b1;
+    color: var(--muted);
   }
   .sabotage-note {
     margin: 8px 0 0;
-    color: #ff9a87;
+    color: var(--coral);
     font-family: var(--mono);
     font-size: 11px;
   }
@@ -239,10 +264,10 @@
   }
   .task-chips span {
     padding: 6px 10px;
-    border: 1px solid #3c4d48;
+    border: 1px solid var(--line);
     border-radius: 6px;
-    background: #192526;
+    background: var(--surface);
     font-size: 11px;
-    color: #e4ede6;
+    color: var(--text-strong);
   }
 </style>

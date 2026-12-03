@@ -23,7 +23,7 @@
     height: 100%;
     min-height: 360px;
     overflow: hidden;
-    background: #090e11;
+    background: var(--bg, #090e11);
     touch-action: none;
   }
   :global(.world canvas) {

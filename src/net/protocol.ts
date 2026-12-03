@@ -1,8 +1,9 @@
-import type { ChatChannel, GameSettings, MeetingOutcome, Role, Vec2 } from '../game/types';
+import type { ChatChannel, GameSettings, GameState, MeetingOutcome, Role, Vec2 } from '../game/types';
 
 export type ClientMessage =
   | { type: 'hello'; version: string; name: string; color: string }
   | { type: 'color'; color: string }
+  | { type: 'leave' }
   | { type: 'ping'; sentAt: number }
   | { type: 'ready'; ready: boolean }
   | { type: 'input'; dx: number; dy: number; seq: number }
@@ -15,7 +16,9 @@ export type ClientMessage =
         | 'report'
         | 'emergency'
         | 'kill'
+        | 'enter-vent'
         | 'vent'
+        | 'exit-vent'
         | 'sabotage'
         | 'restore'
         | 'task'
@@ -62,10 +65,27 @@ export type ServerMessage =
       killCooldownMs: number;
       sabotageCooldownMs: number;
       sabotageActive: boolean;
+      ventId: string | null;
+      ventTimeLeftMs: number;
       meeting: MeetingView | null;
       winner: string | null;
       message: string;
       revealedRoles?: Array<{ id: string; role: Role }>;
+    }
+  | {
+      type: 'host-transfer';
+      oldHostId: string;
+      newHostId: string;
+      players: LobbyPlayer[];
+      settings: GameSettings;
+      privateRoom: boolean;
+      gameState?: GameState | null;
+    }
+  | {
+      type: 'host-migrated';
+      oldHostId: string;
+      newHostId: string;
+      newHostName: string;
     }
   | { type: 'host-left'; detail: string }
   | { type: 'ping'; sentAt: number }
@@ -120,6 +140,7 @@ export function isClientMessage(value: unknown): value is ClientMessage {
       HEX_COLOR_RE.test(m.color)
     );
   if (m.type === 'color') return typeof m.color === 'string' && HEX_COLOR_RE.test(m.color);
+  if (m.type === 'leave') return true;
   if (m.type === 'ready') return typeof m.ready === 'boolean';
   if (m.type === 'input')
     return (
@@ -144,7 +165,9 @@ export function isClientMessage(value: unknown): value is ClientMessage {
         'report',
         'emergency',
         'kill',
+        'enter-vent',
         'vent',
+        'exit-vent',
         'sabotage',
         'restore',
         'task',
@@ -189,6 +212,24 @@ export function isServerMessage(value: unknown): value is ServerMessage {
           String(m.reason),
         ) && isString(m.detail)
       );
+    case 'host-transfer':
+      return (
+        isString(m.oldHostId) &&
+        isString(m.newHostId) &&
+        Array.isArray(m.players) &&
+        m.players.every(validPlayer) &&
+        Boolean(m.settings && typeof m.settings === 'object') &&
+        typeof m.privateRoom === 'boolean' &&
+        (m.gameState === undefined ||
+          m.gameState === null ||
+          Boolean(
+            typeof m.gameState === 'object' &&
+              'phase' in m.gameState &&
+              'players' in m.gameState,
+          ))
+      );
+    case 'host-migrated':
+      return isString(m.oldHostId) && isString(m.newHostId) && isString(m.newHostName);
     case 'host-left':
       return isString(m.detail);
     case 'ping':
@@ -273,6 +314,8 @@ export function isServerMessage(value: unknown): value is ServerMessage {
         isFinite(m.killCooldownMs) &&
         isFinite(m.sabotageCooldownMs) &&
         typeof m.sabotageActive === 'boolean' &&
+        (m.ventId === null || isString(m.ventId)) &&
+        isFinite(m.ventTimeLeftMs) &&
         validMeeting &&
         (m.winner === null || isString(m.winner)) &&
         isString(m.message)

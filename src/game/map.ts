@@ -11,6 +11,7 @@ export interface MapRoom extends Rect {
   id: string;
   name: string;
   accent?: string;
+  floorStyle?: string;
 }
 export interface StationPoint extends Vec2 {
   room: string;
@@ -28,6 +29,11 @@ export interface VentPoint extends Vec2 {
   room: string;
   links: string[];
 }
+export interface ThrusterPoint {
+  x: number;
+  y: number;
+  h: number;
+}
 export interface GameMap {
   id: string;
   name: string;
@@ -37,6 +43,8 @@ export interface GameMap {
   emergencyButton: StationPoint;
   powerSwitch: StationPoint;
   cafeteriaSpawns: Vec2[];
+  hullPolygon?: Vec2[];
+  thrusters?: ThrusterPoint[];
   rooms: MapRoom[];
   walkable: Rect[];
   walls: Rect[];
@@ -54,20 +62,22 @@ export function isTileWalkable(map: GameMap, tileX: number, tileY: number): bool
   );
 }
 
-export function isWalkable(map: GameMap, x: number, y: number, radius = 10): boolean {
+export function isWalkable(map: GameMap, x: number, y: number, radius = 12): boolean {
   const tileX = x / map.tileSize;
   const tileY = y / map.tileSize;
   if (radius <= 0) return isTileWalkable(map, tileX, tileY);
-  const r = radius / map.tileSize;
+  const rx = radius / map.tileSize;
+  const ryTop = (radius + 3) / map.tileSize;
+  const ryBottom = radius / map.tileSize;
   return [
-    [tileX - r, tileY],
-    [tileX + r, tileY],
-    [tileX, tileY - r],
-    [tileX, tileY + r],
-    [tileX - r * 0.7, tileY - r * 0.7],
-    [tileX + r * 0.7, tileY - r * 0.7],
-    [tileX - r * 0.7, tileY + r * 0.7],
-    [tileX + r * 0.7, tileY + r * 0.7],
+    [tileX - rx, tileY],
+    [tileX + rx, tileY],
+    [tileX, tileY - ryTop],
+    [tileX, tileY + ryBottom],
+    [tileX - rx * 0.72, tileY - ryTop * 0.72],
+    [tileX + rx * 0.72, tileY - ryTop * 0.72],
+    [tileX - rx * 0.72, tileY + ryBottom * 0.72],
+    [tileX + rx * 0.72, tileY + ryBottom * 0.72],
   ].every(([px, py]) => isTileWalkable(map, px, py));
 }
 

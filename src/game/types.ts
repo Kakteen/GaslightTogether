@@ -18,6 +18,8 @@ export interface PlayerState {
   emergencyUses: number;
   lastActionAt: number;
   lastVentAt: number;
+  ventId: string | null;
+  ventExpiresAt: number;
   lastSeenAt: number;
 }
 
@@ -27,6 +29,7 @@ export interface GameSettings {
   speed: number;
   vision: number;
   killCooldown: number;
+  ventSeconds: number;
   taskCount: number;
   discussionSeconds: number;
   votingSeconds: number;

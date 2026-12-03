@@ -7,6 +7,9 @@ import {
   checkWinner,
   completeTask,
   createGameState,
+  enterVent,
+  exitVent,
+  expireVents,
   movePlayer,
   nearPowerSwitch,
   resolveMeetingVotes,
@@ -28,7 +31,7 @@ export class GameHost {
   private readonly inputs = new Map<string, { dx: number; dy: number; seq: number }>();
   private readonly lastMessages = new Map<string, number>();
   private readonly chatTimes = new Map<string, number>();
-  private timer: number | undefined;
+  private timer: ReturnType<typeof globalThis.setInterval> | undefined;
   private lastTick = 0;
   private snapshotHandler: ((message: ServerMessage) => void) | undefined;
   private roleHandler: ((role: ServerMessage & { type: 'role' }) => void) | undefined;
@@ -54,18 +57,60 @@ export class GameHost {
     const player = this.state?.players[id];
     if (!player) return;
     player.alive = false;
+    player.ventId = null;
+    player.ventExpiresAt = 0;
     this.inputs.delete(id);
-    this.state!.message = `${player.name} lost connection and was removed.`;
-    if (this.state!.phase === 'meeting' && this.state!.meeting?.phase === 'voting') {
-      if (allAliveVoted(this.state!)) {
-        this.state!.meeting.endsAt = Math.min(this.state!.meeting.endsAt, Date.now() + 900);
+    if (this.state!.phase !== 'ended') {
+      this.state!.message = `${player.name} lost connection and was removed.`;
+      if (this.state!.phase === 'meeting' && this.state!.meeting?.phase === 'voting') {
+        if (allAliveVoted(this.state!)) {
+          this.state!.meeting.endsAt = Math.min(this.state!.meeting.endsAt, Date.now() + 900);
+        }
       }
+      checkWinner(this.state!);
     }
-    checkWinner(this.state!);
     this.publish(Date.now());
   }
 
-  start(now = Date.now()): boolean {
+  resumeFromState(
+    restoredState: GameState,
+    departingHostId: string,
+    newHostName: string,
+    now = Date.now(),
+  ): void {
+    this.stop();
+    this.inputs.clear();
+    this.lastMessages.clear();
+    this.chatTimes.clear();
+
+    const cloned = structuredClone(restoredState);
+    cloned.hostId = this.hostId;
+    this.state = cloned;
+    this.lastTick = now;
+
+    const departing = this.state.players[departingHostId];
+    if (departing) {
+      departing.alive = false;
+      departing.ventId = null;
+      departing.ventExpiresAt = 0;
+      if (this.state.phase !== 'ended') {
+        this.state.message = `${departing.name} left — ${newHostName} is now host.`;
+        if (this.state.phase === 'meeting' && this.state.meeting?.phase === 'voting') {
+          if (allAliveVoted(this.state)) {
+            this.state.meeting.endsAt = Math.min(this.state.meeting.endsAt, now + 900);
+          }
+        }
+        checkWinner(this.state);
+      }
+    }
+
+    this.publish(now);
+    if (this.state.phase !== 'ended') {
+      this.timer = globalThis.setInterval(() => this.tick(Date.now()), TICK_MS);
+    }
+  }
+
+  start(now = Date.now(), forcedRoles?: Record<string, import('../game/types').Role>): boolean {
     const roster = this.players();
     if (
       this.state ||
@@ -80,15 +125,20 @@ export class GameHost {
       this.hostId,
       roster.map(({ id, name, color }) => ({ id, name, color })),
       settings,
+      Math.random,
+      forcedRoles,
     );
     const initialDelay = Math.max(0, (settings.killCooldown - 10) * 1000);
     for (const player of Object.values(this.state.players)) {
       if (player.role === 'impostor') {
         player.lastActionAt = now - initialDelay;
       }
-      const allies = Object.values(this.state.players)
-        .filter((other) => other.role === 'impostor' && other.id !== player.id)
-        .map((other) => other.id);
+      const allies =
+        player.role === 'impostor'
+          ? Object.values(this.state.players)
+              .filter((other) => other.role === 'impostor' && other.id !== player.id)
+              .map((other) => other.id)
+          : [];
       const roleMessage = {
         type: 'role' as const,
         role: player.role,
@@ -100,12 +150,12 @@ export class GameHost {
     }
     this.lastTick = now;
     this.publish(now);
-    this.timer = window.setInterval(() => this.tick(Date.now()), TICK_MS);
+    this.timer = globalThis.setInterval(() => this.tick(Date.now()), TICK_MS);
     return true;
   }
 
   stop(): void {
-    if (this.timer !== undefined) window.clearInterval(this.timer);
+    if (this.timer !== undefined) globalThis.clearInterval(this.timer);
     this.timer = undefined;
   }
 
@@ -229,11 +279,12 @@ export class GameHost {
       return;
     }
     if (state.phase !== 'playing') return;
+    expireVents(state, now);
     const elapsed = Math.min(now - this.lastTick, 150);
     this.lastTick = now;
     for (const [id, input] of this.inputs) {
       const player = state.players[id];
-      if (!player) continue;
+      if (!player || (player.alive && player.ventId !== null)) continue;
       const length = Math.hypot(input.dx, input.dy);
       if (length === 0) continue;
       const stepX = (input.dx / length) * state.settings.speed * (elapsed / 1000);
@@ -298,7 +349,11 @@ export class GameHost {
       }
     }
     if (message.action === 'task' && message.taskId) completeTask(state, id, message.taskId);
+    if (message.action === 'enter-vent') {
+      if (enterVent(state, id, now)) this.inputs.delete(id);
+    }
     if (message.action === 'vent' && message.target) travelVent(state, id, message.target, now);
+    if (message.action === 'exit-vent') exitVent(state, id, now);
     if (message.action === 'sabotage') {
       const player = state.players[id];
       if (
@@ -406,6 +461,8 @@ export class GameHost {
         killCooldownMs,
         sabotageCooldownMs,
         sabotageActive: state.sabotageActive,
+        ventId: me.ventId,
+        ventTimeLeftMs: me.ventId ? Math.max(0, me.ventExpiresAt - now) : 0,
         meeting: state.meeting
           ? {
               kind: state.meeting.kind,

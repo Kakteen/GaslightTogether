@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_SETTINGS } from '../game/defaults';
+import { createGameState } from '../game/rules';
+import { GameHost } from './gameHost';
+import { applyHostPromotion, electFallbackHost, pickRandomNextHost } from './hostMigration';
 import { createRoomCode } from './lobby';
-import { isClientMessage, isServerMessage } from './protocol';
+import { isClientMessage, isServerMessage, type LobbyPlayer } from './protocol';
 
 describe('room codes', () => {
   it('creates five uppercase characters from the room-code alphabet', () => {
@@ -10,18 +14,22 @@ describe('room codes', () => {
 });
 
 describe('network message guards', () => {
-  it('accepts valid client messages including color selection and rejects invalid payloads', () => {
+  it('accepts valid client messages including enter-vent and exit-vent and rejects invalid payloads', () => {
     expect(
       isClientMessage({ type: 'hello', version: '0.1.0', name: 'Pilot', color: '#ffffff' }),
     ).toBe(true);
     expect(isClientMessage({ type: 'color', color: '#4cc9a5' })).toBe(true);
     expect(isClientMessage({ type: 'color', color: 'not-a-color' })).toBe(false);
-    expect(isClientMessage({ type: 'input', x: Number.NaN, y: 1, seq: 2 })).toBe(false);
+    expect(isClientMessage({ type: 'leave' })).toBe(true);
+    expect(isClientMessage({ type: 'action', action: 'enter-vent' })).toBe(true);
+    expect(isClientMessage({ type: 'action', action: 'exit-vent' })).toBe(true);
+    expect(isClientMessage({ type: 'action', action: 'vent', target: 'vent-admin' })).toBe(true);
+    expect(isClientMessage({ type: 'input', dx: Number.NaN, dy: 1, seq: 2 })).toBe(false);
     expect(isClientMessage({ type: 'chat', text: 'x'.repeat(241) })).toBe(false);
     expect(isClientMessage({ type: 'surprise' })).toBe(false);
   });
 
-  it('recognizes known server message tags and chat channels', () => {
+  it('recognizes known server message tags, chat channels, host migration, and timed vent snapshots', () => {
     expect(isServerMessage({ type: 'welcome', id: 'p1', hostId: 'p1', code: 'ABCDE' })).toBe(true);
     expect(
       isServerMessage({
@@ -34,7 +42,151 @@ describe('network message guards', () => {
         channel: 'ghost',
       }),
     ).toBe(true);
+    expect(
+      isServerMessage({
+        type: 'host-transfer',
+        oldHostId: 'p1',
+        newHostId: 'p2',
+        players: [{ id: 'p2', name: 'Nova', color: '#4cc9a5', ready: true, host: true }],
+        settings: DEFAULT_SETTINGS,
+        privateRoom: false,
+        gameState: null,
+      }),
+    ).toBe(true);
+    expect(
+      isServerMessage({
+        type: 'host-migrated',
+        oldHostId: 'p1',
+        newHostId: 'p2',
+        newHostName: 'Nova',
+      }),
+    ).toBe(true);
+    expect(
+      isServerMessage({
+        type: 'snapshot',
+        version: 3,
+        phase: 'playing',
+        selfId: 'p1',
+        players: [
+          { id: 'p1', name: 'Pilot', color: '#f06b55', x: 100, y: 100, alive: true, facing: 1 },
+        ],
+        bodies: [],
+        vision: 240,
+        visionScale: 1,
+        speed: 165,
+        input: { x: 0, y: 0 },
+        roomName: 'Reactor',
+        tasksDone: 0,
+        tasksTotal: 4,
+        ownCompletedTasks: [],
+        emergencyUsesLeft: 1,
+        killCooldownMs: 0,
+        sabotageCooldownMs: 0,
+        sabotageActive: false,
+        ventId: 'vent-reactor-north',
+        ventTimeLeftMs: 14_500,
+        meeting: null,
+        winner: null,
+        message: 'Inside vents',
+      }),
+    ).toBe(true);
     expect(isServerMessage({ type: 'unknown' })).toBe(false);
     expect(isServerMessage(null)).toBe(false);
+  });
+});
+
+describe('host migration and GameHost handoff', () => {
+  const roster: LobbyPlayer[] = [
+    { id: 'p1', name: 'Alpha', color: '#f06b55', ready: true, host: true },
+    { id: 'p2', name: 'Beta', color: '#4cc9a5', ready: false, host: false },
+    { id: 'p3', name: 'Gamma', color: '#55b9e8', ready: true, host: false },
+    { id: 'p4', name: 'Delta', color: '#f3bd55', ready: true, host: false },
+  ];
+
+  it('picks a random connected player when host leaves and promotes them', () => {
+    expect(pickRandomNextHost([roster[0]!], 'p1')).toBeNull();
+    const picked = pickRandomNextHost(roster, 'p1', new Set(['p2', 'p4']), () => 0.75);
+    expect(picked?.id).toBe('p4');
+
+    const promoted = applyHostPromotion(roster, 'p1', 'p2');
+    expect(promoted.map((p) => p.id)).toEqual(['p2', 'p3', 'p4']);
+    expect(promoted.find((p) => p.id === 'p2')).toMatchObject({ host: true, ready: true });
+    expect(promoted.find((p) => p.id === 'p3')?.host).toBe(false);
+  });
+
+  it('deterministically elects a consistent fallback host regardless of player order', () => {
+    const reversed = [...roster].reverse();
+    const first = electFallbackHost(roster, 'p1', 'SKELD');
+    const second = electFallbackHost(reversed, 'p1', 'SKELD');
+    expect(first).not.toBeNull();
+    expect(first?.id).not.toBe('p1');
+    expect(first?.id).toBe(second?.id);
+  });
+
+  it('resumes an active match cleanly under the newly promoted host', () => {
+    const state = createGameState('p1', roster, DEFAULT_SETTINGS, () => 0.2, {
+      p1: 'crew',
+      p2: 'impostor',
+      p3: 'crew',
+      p4: 'crew',
+    });
+    const sent: Array<{ target?: string; type: string }> = [];
+    const newRoster = applyHostPromotion(roster, 'p1', 'p3');
+    const migratedHost = new GameHost(
+      'p3',
+      () => newRoster,
+      (msg, target) => sent.push({ target, type: msg.type }),
+      () => DEFAULT_SETTINGS,
+    );
+    let selfSnapshotPhase = '';
+    migratedHost.onSnapshot((msg) => {
+      if (msg.type === 'snapshot') selfSnapshotPhase = msg.phase;
+    });
+
+    migratedHost.resumeFromState(state, 'p1', 'Gamma', 12_000);
+    migratedHost.stop();
+
+    const resumed = migratedHost.getState()!;
+    expect(resumed.hostId).toBe('p3');
+    expect(resumed.players.p1?.alive).toBe(false);
+    expect(resumed.players.p2?.alive).toBe(true);
+    expect(selfSnapshotPhase).toBe('playing');
+    expect(sent.some((entry) => entry.target === 'p2' && entry.type === 'snapshot')).toBe(true);
+  });
+
+  it('sends impostor allies only to other impostors and never to crewmates', () => {
+    const sixRoster: LobbyPlayer[] = [
+      ...roster,
+      { id: 'p5', name: 'Epsilon', color: '#8e83f5', ready: true, host: false },
+      { id: 'p6', name: 'Zeta', color: '#e77ec5', ready: true, host: false },
+    ];
+    const roleMessages = new Map<string, { role: string; allies: string[] }>();
+    const host = new GameHost(
+      'p1',
+      () => sixRoster,
+      (msg, target) => {
+        if (msg.type === 'role' && target) {
+          roleMessages.set(target, { role: msg.role, allies: msg.allies });
+        }
+      },
+      () => ({ ...DEFAULT_SETTINGS, impostors: 2 }),
+    );
+    host.onRole((msg) => roleMessages.set('p1', { role: msg.role, allies: msg.allies }));
+
+    host.start(1000, {
+      p1: 'crew',
+      p2: 'impostor',
+      p3: 'crew',
+      p4: 'impostor',
+      p5: 'crew',
+      p6: 'crew',
+    });
+    host.stop();
+
+    expect(roleMessages.get('p1')).toMatchObject({ role: 'crew', allies: [] });
+    expect(roleMessages.get('p3')).toMatchObject({ role: 'crew', allies: [] });
+    expect(roleMessages.get('p5')).toMatchObject({ role: 'crew', allies: [] });
+    expect(roleMessages.get('p2')).toEqual({ role: 'impostor', allies: ['p4'] });
+    expect(roleMessages.get('p4')).toEqual({ role: 'impostor', allies: ['p2'] });
   });
 });

@@ -1,4 +1,5 @@
 const STORAGE_KEY = 'gaslighttogether-volume';
+const MUTED_KEY = 'gaslighttogether-muted';
 let context: AudioContext | null = null;
 
 export function getSoundVolume(): number {
@@ -13,7 +14,16 @@ export function setSoundVolume(volume: number): void {
   localStorage.setItem(STORAGE_KEY, String(safe));
 }
 
-export function playUiTone(frequency = 520): void {
+export function getSoundMuted(): boolean {
+  return localStorage.getItem(MUTED_KEY) === 'true';
+}
+
+export function setSoundMuted(muted: boolean): void {
+  localStorage.setItem(MUTED_KEY, muted ? 'true' : 'false');
+}
+
+export function playUiTone(frequency = 520, duration = 0.11): void {
+  if (getSoundMuted()) return;
   const volume = getSoundVolume();
   if (volume === 0 || !('AudioContext' in window)) return;
   context ??= new AudioContext();
@@ -24,9 +34,9 @@ export function playUiTone(frequency = 520): void {
   oscillator.frequency.value = frequency;
   gain.gain.setValueAtTime(0.0001, context.currentTime);
   gain.gain.exponentialRampToValueAtTime(volume * 0.08, context.currentTime + 0.015);
-  gain.gain.exponentialRampToValueAtTime(0.0001, context.currentTime + 0.11);
+  gain.gain.exponentialRampToValueAtTime(0.0001, context.currentTime + duration);
   oscillator.connect(gain);
   gain.connect(context.destination);
   oscillator.start();
-  oscillator.stop(context.currentTime + 0.12);
+  oscillator.stop(context.currentTime + duration + 0.01);
 }

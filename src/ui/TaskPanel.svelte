@@ -59,26 +59,151 @@
 </div>
 
 <style>
-  .task-backdrop{position:fixed;inset:0;z-index:20;background:rgba(5,10,11,.86);display:grid;place-items:center;padding:18px}
-  .task-card{width:min(100%,440px);padding:24px;border:1px solid #4e6158;border-radius:12px;background:#162121;box-shadow:0 20px 80px rgba(0,0,0,.7)}
-  .task-card header{display:flex;justify-content:space-between;align-items:center}
-  .task-card header .eyebrow{margin:0}
-  .task-card header button{min-width:36px;min-height:36px;border:0;background:transparent;color:#dfe8df;font-size:24px}
-  .task-card h2{margin:16px 0 6px;font-size:24px}
-  .task-hint{font-size:13px;color:#a9b5ad;line-height:1.5}
-  .warning{color:#ff987c}
-  .wires{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:20px 0}
-  .wires>div{display:grid;gap:9px}
-  .wires button{min-height:40px;padding:10px;border:1px solid var(--wire);border-radius:6px;background:#1c2927;color:var(--wire);font:11px var(--mono);text-align:left}
-  .wires button.linked{opacity:.38}
-  .task-meter{height:12px;border-radius:6px;overflow:hidden;background:#0b1112;margin:20px 0 16px}
-  .task-meter i{display:block;width:var(--progress);height:100%;background:#c3ef79;transition:width .08s}
-  .task-action,.close-task{width:100%;min-height:42px;padding:10px 14px;border:1px solid #5d7264;border-radius:8px;background:#22312d;color:#e5eee4;font:11px var(--mono);letter-spacing:.06em}
-  .sequence{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:18px 0}
-  .sequence button{height:48px;border-radius:8px;background:#22312e;border:1px solid #4d6156;color:#e5eee4;font-size:18px}
-  .calibration{width:100%;margin:22px 0;accent-color:#c3ef79}
-  .reader{height:72px;margin:20px 0 14px;border:1px solid #56685e;border-radius:8px;display:flex;align-items:center;justify-content:space-between;padding:15px;color:#c3ef79;font:11px var(--mono)}
-  .reader i{width:10px;height:40px;background:#c3ef79;transform:translateX(calc(var(--progress) * -1));opacity:.35}
-  .card-swipe{width:100%;accent-color:#c3ef79}
-  .close-task{margin-top:12px;background:transparent}
+  .task-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 20;
+    background: rgba(5, 10, 11, 0.78);
+    backdrop-filter: blur(4px);
+    display: grid;
+    place-items: center;
+    padding: 18px;
+  }
+  .task-card {
+    width: min(100%, 440px);
+    padding: 24px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--panel);
+    color: var(--text);
+    box-shadow: 0 20px 80px rgba(0, 0, 0, 0.55);
+  }
+  .task-card header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .task-card header .eyebrow {
+    margin: 0;
+  }
+  .task-card header button {
+    min-width: 36px;
+    min-height: 36px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--text-strong);
+    font-size: 20px;
+  }
+  .task-card h2 {
+    margin: 16px 0 6px;
+    font-size: 24px;
+    color: var(--text-strong);
+  }
+  .task-hint {
+    font-size: 13px;
+    color: var(--muted);
+    line-height: 1.5;
+  }
+  .warning {
+    color: var(--coral);
+  }
+  .wires {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    margin: 20px 0;
+  }
+  .wires > div {
+    display: grid;
+    gap: 9px;
+  }
+  .wires button {
+    min-height: 40px;
+    padding: 10px;
+    border: 1px solid var(--wire);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--wire);
+    font: 11px var(--mono);
+    text-align: left;
+  }
+  .wires button.linked {
+    opacity: 0.38;
+  }
+  .task-meter {
+    height: 12px;
+    border-radius: 6px;
+    overflow: hidden;
+    background: var(--input-bg);
+    border: 1px solid var(--line);
+    margin: 20px 0 16px;
+  }
+  .task-meter i {
+    display: block;
+    width: var(--progress);
+    height: 100%;
+    background: var(--acid);
+    transition: width 0.08s;
+  }
+  .task-action,
+  .close-task {
+    width: 100%;
+    min-height: 42px;
+    padding: 10px 14px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface-alt);
+    color: var(--text-strong);
+    font: 11px var(--mono);
+    letter-spacing: 0.06em;
+  }
+  .sequence {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin: 18px 0;
+  }
+  .sequence button {
+    height: 48px;
+    border-radius: 8px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    color: var(--text-strong);
+    font-size: 18px;
+  }
+  .calibration {
+    width: 100%;
+    margin: 22px 0;
+    accent-color: var(--acid);
+  }
+  .reader {
+    height: 72px;
+    margin: 20px 0 14px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 15px;
+    color: var(--acid);
+    font: 11px var(--mono);
+  }
+  .reader i {
+    width: 10px;
+    height: 40px;
+    background: var(--acid);
+    transform: translateX(calc(var(--progress) * -1));
+    opacity: 0.45;
+  }
+  .card-swipe {
+    width: 100%;
+    accent-color: var(--acid);
+  }
+  .close-task {
+    margin-top: 12px;
+    background: transparent;
+    color: var(--muted);
+  }
 </style>

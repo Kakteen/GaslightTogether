@@ -23,8 +23,14 @@ export function createGameState(
   players: Array<Pick<PlayerState, 'id' | 'name' | 'color'>>,
   settings: GameSettings = DEFAULT_SETTINGS,
   random = Math.random,
+  forcedRoles?: Record<string, Role>,
 ): GameState {
-  const roster = assignRoles(players, Math.min(settings.impostors, players.length - 1), random);
+  const roster = forcedRoles
+    ? players.map((player) => ({
+        player,
+        role: forcedRoles[player.id] ?? ('crew' as Role),
+      }))
+    : assignRoles(players, Math.min(settings.impostors, players.length - 1), random);
   const taskCount = Math.min(settings.taskCount, STATION_MAP.tasks.length);
   const spawnTiles = STATION_MAP.cafeteriaSpawns;
   const crew = Object.fromEntries(
@@ -53,6 +59,8 @@ export function createGameState(
           emergencyUses: 1,
           lastActionAt: 0,
           lastVentAt: 0,
+          ventId: null,
+          ventExpiresAt: 0,
           lastSeenAt: Date.now(),
         },
       ];
@@ -83,7 +91,8 @@ export function movePlayer(
   now: number,
 ): boolean {
   const player = state.players[id];
-  if (state.phase !== 'playing' || !player || !player.alive) return false;
+  if (state.phase !== 'playing' || !player || !player.alive || player.ventId !== null)
+    return false;
   const dx = target.x - player.position.x;
   const dy = target.y - player.position.y;
   const maxStep = Math.min(1, elapsed / 1000) * state.settings.speed + 3;
@@ -114,6 +123,8 @@ export function attemptKill(
     target.role === 'impostor' ||
     !killer.alive ||
     !target.alive ||
+    killer.ventId !== null ||
+    target.ventId !== null ||
     killer.id === target.id
   )
     return false;
@@ -155,6 +166,39 @@ export function completeTask(state: GameState, playerId: string, taskId: string)
   return true;
 }
 
+export function enterVent(state: GameState, playerId: string, now: number): boolean {
+  const player = state.players[playerId];
+  if (
+    state.phase !== 'playing' ||
+    !player ||
+    player.role !== 'impostor' ||
+    !player.alive ||
+    player.ventId !== null
+  )
+    return false;
+  if (player.lastVentAt > 0 && now - player.lastVentAt < 1_200) return false;
+  const nearest = STATION_MAP.vents
+    .map((entry) => ({
+      entry,
+      distance: Math.hypot(
+        player.position.x - entry.x * STATION_MAP.tileSize,
+        player.position.y - entry.y * STATION_MAP.tileSize,
+      ),
+    }))
+    .filter(({ distance }) => distance <= 48)
+    .sort((a, b) => a.distance - b.distance)[0]?.entry;
+  if (!nearest) return false;
+  const durationSeconds = Math.max(5, state.settings.ventSeconds || 20);
+  player.ventId = nearest.id;
+  player.ventExpiresAt = now + durationSeconds * 1000;
+  player.position = {
+    x: nearest.x * STATION_MAP.tileSize,
+    y: nearest.y * STATION_MAP.tileSize,
+  };
+  state.version += 1;
+  return true;
+}
+
 export function travelVent(
   state: GameState,
   playerId: string,
@@ -163,20 +207,47 @@ export function travelVent(
 ): boolean {
   const player = state.players[playerId];
   const vent = STATION_MAP.vents.find((entry) => entry.id === ventId);
-  if (state.phase !== 'playing' || !player || player.role !== 'impostor' || !player.alive || !vent)
+  if (
+    state.phase !== 'playing' ||
+    !player ||
+    player.role !== 'impostor' ||
+    !player.alive ||
+    !player.ventId ||
+    now >= player.ventExpiresAt ||
+    !vent
+  )
     return false;
-  const atVent = STATION_MAP.vents.find(
-    (entry) =>
-      Math.hypot(
-        player.position.x - entry.x * STATION_MAP.tileSize,
-        player.position.y - entry.y * STATION_MAP.tileSize,
-      ) <= 48,
-  );
-  if (!atVent || !atVent.links.includes(ventId) || now - player.lastVentAt < 1_500) return false;
+  const currentVent = STATION_MAP.vents.find((entry) => entry.id === player.ventId);
+  if (!currentVent || !currentVent.links.includes(ventId)) return false;
+  player.ventId = vent.id;
   player.position = { x: vent.x * STATION_MAP.tileSize, y: vent.y * STATION_MAP.tileSize };
+  state.version += 1;
+  return true;
+}
+
+export function exitVent(state: GameState, playerId: string, now: number): boolean {
+  const player = state.players[playerId];
+  if (!player || player.ventId === null) return false;
+  player.ventId = null;
+  player.ventExpiresAt = 0;
   player.lastVentAt = now;
   state.version += 1;
   return true;
+}
+
+export function expireVents(state: GameState, now: number): boolean {
+  if (state.phase !== 'playing') return false;
+  let expired = false;
+  for (const player of Object.values(state.players)) {
+    if (player.ventId !== null && now >= player.ventExpiresAt) {
+      player.ventId = null;
+      player.ventExpiresAt = 0;
+      player.lastVentAt = now;
+      expired = true;
+    }
+  }
+  if (expired) state.version += 1;
+  return expired;
 }
 
 export function nearEmergencyButton(pos: Vec2): boolean {
@@ -199,7 +270,14 @@ export function startMeeting(
   bodyId?: string,
 ): boolean {
   const player = state.players[playerId];
-  if (state.phase !== 'playing' || !player || !player.alive || state.meeting) return false;
+  if (
+    state.phase !== 'playing' ||
+    !player ||
+    !player.alive ||
+    player.ventId !== null ||
+    state.meeting
+  )
+    return false;
   if (kind === 'body') {
     const body = state.bodies.find((entry) => entry.id === bodyId && !entry.reported);
     if (
@@ -213,6 +291,10 @@ export function startMeeting(
     if (!nearEmergencyButton(player.position)) return false;
     if (player.emergencyUses <= 0) return false;
     player.emergencyUses -= 1;
+  }
+  for (const member of Object.values(state.players)) {
+    member.ventId = null;
+    member.ventExpiresAt = 0;
   }
   state.phase = 'meeting';
   state.meeting = {
@@ -270,7 +352,7 @@ export function visiblePlayerIds(state: GameState, observerId: string, visionSca
     .filter(
       (player) =>
         player.id === observerId ||
-        (!player.alive
+        (!player.alive || player.ventId !== null
           ? false
           : Math.hypot(
               player.position.x - observer.position.x,
@@ -348,6 +430,8 @@ export function resumeFromMeeting(state: GameState, now: number): void {
     if (player.role === 'impostor') {
       player.lastActionAt = now;
       player.lastVentAt = now;
+      player.ventId = null;
+      player.ventExpiresAt = 0;
     }
   }
   state.message = 'Meeting adjourned. Return to your duties.';

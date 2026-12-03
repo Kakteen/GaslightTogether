@@ -6,6 +6,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   speed: 165,
   vision: 240,
   killCooldown: 24,
+  ventSeconds: 20,
   taskCount: 5,
   discussionSeconds: 30,
   votingSeconds: 45,
