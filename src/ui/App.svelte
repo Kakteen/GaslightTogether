@@ -1478,6 +1478,13 @@
       </div>
 
       <div class="home-utility-row">
+        <a
+          class="lobby-back-link"
+          href="https://kakteen.github.io/Kakteen-Lobby/"
+          rel="noopener noreferrer"
+        >
+          ← KAKTEEN LOBBY
+        </a>
         <button class="demo-chip-btn" onclick={startDemoLobby}>SOLO DEMO ↗</button>
       </div>
 
