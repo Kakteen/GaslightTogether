@@ -1,5 +1,5 @@
 import { DEFAULT_SETTINGS } from './defaults';
-import { isWalkable, lineVisible, STATION_MAP } from './map';
+import { isWalkable, lineVisible, roomAt, STATION_MAP } from './map';
 import type { GameSettings, GameState, MeetingOutcome, PlayerState, Role, Vec2 } from './types';
 
 export function assignRoles<T>(
@@ -260,6 +260,87 @@ export function nearEmergencyButton(pos: Vec2): boolean {
 export function nearPowerSwitch(pos: Vec2): boolean {
   const sw = STATION_MAP.powerSwitch;
   return Math.hypot(pos.x - sw.x * STATION_MAP.tileSize, pos.y - sw.y * STATION_MAP.tileSize) <= 68;
+}
+
+export function nearSecurityTerminal(pos: Vec2): boolean {
+  const term = STATION_MAP.securityTerminal;
+  if (!term) return false;
+  return (
+    Math.hypot(pos.x - term.x * STATION_MAP.tileSize, pos.y - term.y * STATION_MAP.tileSize) <= 64
+  );
+}
+
+export function nearAdminTable(pos: Vec2): boolean {
+  const table = STATION_MAP.adminTable;
+  if (!table) return false;
+  return (
+    Math.hypot(pos.x - table.x * STATION_MAP.tileSize, pos.y - table.y * STATION_MAP.tileSize) <= 72
+  );
+}
+
+export function computeAdminRoomCounts(state: GameState): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const room of STATION_MAP.rooms) {
+    counts[room.id] = 0;
+  }
+  for (const player of Object.values(state.players)) {
+    if (!player.alive) continue;
+    const room = roomAt(STATION_MAP, player.position);
+    if (room) counts[room.id] = (counts[room.id] ?? 0) + 1;
+  }
+  for (const body of state.bodies) {
+    if (body.reported) continue;
+    const room = roomAt(STATION_MAP, body.position);
+    if (room) counts[room.id] = (counts[room.id] ?? 0) + 1;
+  }
+  return counts;
+}
+
+export function computeCameraFeeds(state: GameState, rangePx = 260) {
+  const cameras = STATION_MAP.cameras ?? [];
+  const players = Object.values(state.players);
+  const tile = STATION_MAP.tileSize;
+  return cameras.map((cam) => {
+    const camPos = { x: cam.x * tile, y: cam.y * tile };
+    const visiblePlayers = players
+      .filter(
+        (player) =>
+          player.alive &&
+          player.ventId === null &&
+          Math.hypot(player.position.x - camPos.x, player.position.y - camPos.y) <= rangePx &&
+          lineVisible(STATION_MAP, camPos, player.position),
+      )
+      .map((player) => ({
+        id: player.id,
+        name: player.name,
+        color: player.color,
+        alive: player.alive,
+        facing: player.facing,
+        x: player.position.x,
+        y: player.position.y,
+      }));
+    const visibleBodies = state.bodies
+      .filter(
+        (body) =>
+          !body.reported &&
+          Math.hypot(body.position.x - camPos.x, body.position.y - camPos.y) <= rangePx &&
+          lineVisible(STATION_MAP, camPos, body.position),
+      )
+      .map((body) => ({
+        id: body.id,
+        color: body.color,
+        x: body.position.x,
+        y: body.position.y,
+      }));
+    return {
+      id: cam.id,
+      label: cam.label,
+      x: cam.x,
+      y: cam.y,
+      players: visiblePlayers,
+      bodies: visibleBodies,
+    };
+  });
 }
 
 export function startMeeting(

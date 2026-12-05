@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS } from '../game/defaults';
 import { createGameState } from '../game/rules';
+import { SIGNALING_RELAYS, TRYSTERO_CONFIG } from './config';
 import { GameHost } from './gameHost';
 import { applyHostPromotion, electFallbackHost, pickRandomNextHost } from './hostMigration';
 import { createRoomCode } from './lobby';
@@ -10,6 +11,8 @@ describe('room codes', () => {
   it('creates five uppercase characters from the room-code alphabet', () => {
     const code = createRoomCode();
     expect(code).toMatch(/^[A-HJ-NP-Z2-9]{5}$/);
+    expect(SIGNALING_RELAYS.some((url) => url.includes('azzamo'))).toBe(false);
+    expect(TRYSTERO_CONFIG.relayConfig?.warnOnRelayFailure).toBe(false);
   });
 });
 
@@ -20,10 +23,13 @@ describe('network message guards', () => {
     ).toBe(true);
     expect(isClientMessage({ type: 'color', color: '#4cc9a5' })).toBe(true);
     expect(isClientMessage({ type: 'color', color: 'not-a-color' })).toBe(false);
+    expect(isClientMessage({ type: 'ping', sentAt: 1000 })).toBe(true);
+    expect(isClientMessage({ type: 'pong', sentAt: 1000 })).toBe(true);
     expect(isClientMessage({ type: 'leave' })).toBe(true);
     expect(isClientMessage({ type: 'action', action: 'enter-vent' })).toBe(true);
     expect(isClientMessage({ type: 'action', action: 'exit-vent' })).toBe(true);
     expect(isClientMessage({ type: 'action', action: 'vent', target: 'vent-admin' })).toBe(true);
+    expect(isClientMessage({ type: 'action', action: 'watch-monitor', target: 'cams' })).toBe(true);
     expect(isClientMessage({ type: 'input', dx: Number.NaN, dy: 1, seq: 2 })).toBe(false);
     expect(isClientMessage({ type: 'chat', text: 'x'.repeat(241) })).toBe(false);
     expect(isClientMessage({ type: 'surprise' })).toBe(false);
@@ -204,8 +210,13 @@ describe('host migration and GameHost handoff', () => {
       p4: 'impostor',
     });
 
-    host.receive('p2', { type: 'input', dx: 1, dy: 0, seq: 1 });
-    host.receive('p2', { type: 'input', dx: 0, dy: 0, seq: 2 });
+    host.receive('p2', { type: 'input', dx: 1, dy: 0, seq: 1 }, 1000);
+    host.receive('p2', { type: 'input', dx: 0.707, dy: -0.707, seq: 2 }, 1002);
+    const midInputs = (
+      host as unknown as { inputs: Map<string, { dx: number; dy: number; seq: number }> }
+    ).inputs;
+    expect(midInputs.get('p2')).toEqual({ dx: 0.707, dy: -0.707, seq: 2 });
+    host.receive('p2', { type: 'input', dx: 0, dy: 0, seq: 3 }, 1004);
 
     let latestInput: { x: number; y: number } | undefined;
     host.onSnapshot((msg) => {
@@ -219,7 +230,7 @@ describe('host migration and GameHost handoff', () => {
     const inputsMap = (
       host as unknown as { inputs: Map<string, { dx: number; dy: number; seq: number }> }
     ).inputs;
-    expect(inputsMap.get('p2')).toEqual({ dx: 0, dy: 0, seq: 2 });
+    expect(inputsMap.get('p2')).toEqual({ dx: 0, dy: 0, seq: 3 });
     expect(inputsMap.get('p1')).toEqual({ dx: 0, dy: 0, seq: 2 });
     expect(latestInput).toEqual({ x: 0, y: 0 });
   });

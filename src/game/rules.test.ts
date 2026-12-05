@@ -7,11 +7,15 @@ import {
   castVotes,
   checkWinner,
   completeTask,
+  computeAdminRoomCounts,
+  computeCameraFeeds,
   createGameState,
   enterVent,
   exitVent,
   expireVents,
   movePlayer,
+  nearAdminTable,
+  nearSecurityTerminal,
   resolveMeetingVotes,
   resumeFromMeeting,
   startMeeting,
@@ -49,6 +53,9 @@ describe('14-room Skeld station map and role assignment', () => {
     expect(STATION_MAP.tasks.find((task) => task.id === 'medbay-scan')?.type).toBe('scan');
     expect(STATION_MAP.tasks.find((task) => task.id === 'upper-engine-align')?.type).toBe('engine');
     expect(STATION_MAP.tasks.find((task) => task.id === 'lower-engine-wires')?.type).toBe('engine');
+    expect(STATION_MAP.cameras).toHaveLength(4);
+    expect(STATION_MAP.securityTerminal?.room).toBe('security');
+    expect(STATION_MAP.adminTable?.room).toBe('admin');
   });
 
   it('assigns the requested number of impostors deterministically and respects forced roles', () => {
@@ -241,5 +248,34 @@ describe('meeting votes, continuation, and win conditions', () => {
     crew.position = { x: task.x * STATION_MAP.tileSize, y: task.y * STATION_MAP.tileSize };
     expect(completeTask(state, crew.id, taskId)).toBe(true);
     expect(completeTask(state, crew.id, taskId)).toBe(false);
+  });
+
+  it('tracks Admin room counts anonymously and exposes 4 hallway Security Camera feeds', () => {
+    const state = createGameState('a', roster, DEFAULT_SETTINGS, () => 0.1, {
+      a: 'impostor',
+      b: 'crew',
+      c: 'crew',
+      d: 'crew',
+    });
+    const tile = STATION_MAP.tileSize;
+    // Place 'a' in Admin vent, 'b' at Admin table, 'c' on MedBay hallway camera, 'd' in Security terminal
+    state.players.a!.position = { x: 41.5 * tile, y: 24.5 * tile };
+    state.players.a!.ventId = 'vent-admin';
+    state.players.b!.position = { x: 43.2 * tile, y: 22.5 * tile };
+    state.players.c!.position = { x: 24.5 * tile, y: 8.5 * tile }; // Corridor (should not appear on Admin)
+    state.players.d!.position = { x: 16.9 * tile, y: 18.4 * tile };
+
+    expect(nearAdminTable(state.players.b!.position)).toBe(true);
+    expect(nearSecurityTerminal(state.players.d!.position)).toBe(true);
+
+    const adminCounts = computeAdminRoomCounts(state);
+    expect(adminCounts.admin).toBe(2); // includes vented impostor + crew at Admin table
+    expect(adminCounts.security).toBe(1);
+    expect(adminCounts.cafeteria).toBe(0);
+
+    const feeds = computeCameraFeeds(state);
+    const medCam = feeds.find((cam) => cam.id === 'cam-medbay');
+    expect(medCam?.players.map((p) => p.id)).toContain('c');
+    expect(medCam?.players.map((p) => p.id)).not.toContain('a');
   });
 });

@@ -214,12 +214,20 @@
             <span>Drag the analog thumbstick to steer on touch screens</span>
           </div>
           <div class="control-item">
-            <kbd>V</kbd>
-            <span>Enter or exit vents as Impostor when near a grate</span>
+            <kbd>E</kbd>
+            <span>Use tasks, vents, Security Cams, Admin tracker, or Emergency button</span>
           </div>
           <div class="control-item">
-            <kbd>M</kbd>
+            <kbd>V</kbd>
+            <span>Quick-toggle vents as Impostor when near a grate</span>
+          </div>
+          <div class="control-item">
+            <kbd>Tab</kbd>
             <span>Toggle the 14-room interactive Station Map</span>
+          </div>
+          <div class="control-item">
+            <kbd>F</kbd>
+            <span>Toggle Fullscreen Mission Mode</span>
           </div>
           <div class="control-item">
             <kbd>Esc</kbd>

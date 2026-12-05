@@ -13,13 +13,21 @@
   } from '../net/protocol';
   import { GameHost } from '../net/gameHost';
   import GameCanvas from '../render/GameCanvas.svelte';
+  import HomeScreen from './HomeScreen.svelte';
+  import LobbyScreen from './LobbyScreen.svelte';
+  import MeetingOverlay from './MeetingOverlay.svelte';
+  import EndOverlay from './EndOverlay.svelte';
   import TaskPanel from './TaskPanel.svelte';
   import MinimapModal from './MinimapModal.svelte';
+  import SecurityCamsModal from './SecurityCamsModal.svelte';
+  import AdminMapModal from './AdminMapModal.svelte';
   import SettingsModal from './SettingsModal.svelte';
   import TouchJoystick from './TouchJoystick.svelte';
   import {
+    nearAdminTable,
     nearEmergencyButton,
     nearPowerSwitch,
+    nearSecurityTerminal,
   } from '../game/rules';
   import { roomNameById, STATION_MAP, type TaskPoint, type VentPoint } from '../game/map';
   import { DEFAULT_SETTINGS, PLAYER_COLORS } from '../game/defaults';
@@ -63,16 +71,17 @@
   let assignedTasks = $state<string[]>([]);
   let taskOpen = $state<TaskPoint | null>(null);
   let minimapOpen = $state(false);
+  let activeMonitor = $state<'cams' | 'admin' | null>(null);
   let settingsOpen = $state(false);
+  let tasksExpanded = $state(true);
+  let isFullscreen = $state(false);
   let localCompleted = $state<string[]>([]);
   let hostPeerId = '';
   let gameSettings = $state<GameSettings>({ ...DEFAULT_SETTINGS });
   let privateRoom = $state(false);
   let heartbeat: number | undefined;
-  let clockTimer: number | undefined;
   let exitTimer: number | undefined;
   let hostElectionTimer: number | undefined;
-  let nowMs = $state(Date.now());
   let lastPong = Date.now();
   let lastLocalChat = 0;
   let lastRecovery = 0;
@@ -86,12 +95,12 @@
   let demoRoleChoice = $state<'random' | 'crew' | 'impostor'>('random');
   let demoBots: DemoBotController | null = null;
   let joystickActive = $state(false);
+  let localInput = $state({ x: 0, y: 0 });
+  let shellEl: HTMLElement | undefined = $state();
+  let ghostChatEl: HTMLDivElement | undefined = $state();
+
   const peerLastSeen = new SvelteMap<string, number>();
   const peerJoinedAt = new SvelteMap<string, number>();
-
-  let lobbyChatEl: HTMLDivElement | undefined = $state();
-  let meetingChatEl: HTMLDivElement | undefined = $state();
-  let ghostChatEl: HTMLDivElement | undefined = $state();
 
   function isTypingInForm(target: EventTarget | null): boolean {
     if (!(target instanceof HTMLElement)) return false;
@@ -109,38 +118,89 @@
     setSoundVolume(nextVol);
   }
 
+  async function toggleFullscreen() {
+    playUiTone(580, 0.08);
+    if (document.fullscreenElement) {
+      try {
+        await document.exitFullscreen();
+      } catch {
+        // fallback handled below
+      }
+      isFullscreen = false;
+      return;
+    }
+    if (isFullscreen) {
+      isFullscreen = false;
+      return;
+    }
+    isFullscreen = true;
+    const target = shellEl ?? document.documentElement;
+    if (typeof target.requestFullscreen === 'function') {
+      try {
+        await target.requestFullscreen();
+      } catch {
+        // CSS expanded fullscreen remains active inside restricted iframes
+      }
+    }
+  }
+
   onMount(() => {
     applyThemeToDocument(prefs);
     setSoundMuted(prefs.muted);
     directory = attachDiscovery((entries) => (publicLobbies = entries));
-    clockTimer = window.setInterval(() => {
-      nowMs = Date.now();
-    }, 250);
+
+    const onFullscreenChange = () => {
+      isFullscreen = Boolean(document.fullscreenElement);
+    };
+
     const onKeyDown = (event: KeyboardEvent) => {
       if (isTypingInForm(event.target)) return;
+      const lower = event.key.toLowerCase();
       if (
-        event.key.toLowerCase() === 'm' &&
+        event.key === 'Tab' &&
         !settingsOpen &&
+        !taskOpen &&
         gameSnapshot &&
         gameSnapshot.phase === 'playing'
       ) {
+        event.preventDefault();
+        if (activeMonitor) closeMonitor();
         minimapOpen = !minimapOpen;
         if (minimapOpen) move(0, 0);
       } else if (
-        event.key.toLowerCase() === 'v' &&
+        lower === 'e' &&
         !settingsOpen &&
+        !minimapOpen &&
+        gameSnapshot &&
+        gameSnapshot.phase === 'playing'
+      ) {
+        event.preventDefault();
+        handlePrimaryUse();
+      } else if (
+        lower === 'v' &&
+        !settingsOpen &&
+        !taskOpen &&
+        !activeMonitor &&
         gameSnapshot &&
         gameSnapshot.phase === 'playing' &&
         ownRole === 'impostor'
       ) {
         if (gameSnapshot.ventId) sendAction('exit-vent');
         else if (nearbyVent()) sendAction('enter-vent');
+      } else if (lower === 'f') {
+        void toggleFullscreen();
       } else if (event.key === 'Escape') {
-        settingsOpen = false;
-        minimapOpen = false;
-        taskOpen = null;
+        if (settingsOpen || minimapOpen || taskOpen || activeMonitor) {
+          settingsOpen = false;
+          minimapOpen = false;
+          taskOpen = null;
+          if (activeMonitor) closeMonitor();
+        } else if (isFullscreen && !document.fullscreenElement) {
+          isFullscreen = false;
+        }
       }
     };
+
     const handleUnload = () => {
       if (!connection || demoMode) return;
       if (isHost) {
@@ -156,16 +216,19 @@
       }
       void connection.leave();
     };
+
+    document.addEventListener('fullscreenchange', onFullscreenChange);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('pagehide', handleUnload);
     window.addEventListener('beforeunload', handleUnload);
     const invitedCode = location.hash.match(/join\/([A-Z0-9]{5})/i)?.[1];
     if (invitedCode) void connect(false, invitedCode);
+
     return () => {
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('pagehide', handleUnload);
       window.removeEventListener('beforeunload', handleUnload);
-      if (clockTimer !== undefined) window.clearInterval(clockTimer);
       if (heartbeat !== undefined) window.clearInterval(heartbeat);
       if (exitTimer !== undefined) window.clearTimeout(exitTimer);
       if (hostElectionTimer !== undefined) window.clearTimeout(hostElectionTimer);
@@ -182,8 +245,6 @@
 
   $effect(() => {
     void chat.length;
-    if (lobbyChatEl) lobbyChatEl.scrollTop = lobbyChatEl.scrollHeight;
-    if (meetingChatEl) meetingChatEl.scrollTop = meetingChatEl.scrollHeight;
     if (ghostChatEl) ghostChatEl.scrollTop = ghostChatEl.scrollHeight;
   });
 
@@ -276,8 +337,14 @@
       peerLastSeen.set(sender, now);
       if (!peerJoinedAt.has(sender)) peerJoinedAt.set(sender, now);
     }
-    if (message.type === 'ping' && !isHost) {
+    if (!isHost) {
+      lastPong = Date.now();
+    }
+    if (message.type === 'ping') {
       connection?.send({ type: 'pong', sentAt: Number(message.sentAt) }, sender);
+      if (!isHost && !gameSnapshot && !players.some((player) => player.id === me)) {
+        connection?.send({ type: 'hello', version: CLIENT_VERSION, name, color }, sender);
+      }
       return;
     }
     if (message.type === 'pong') {
@@ -302,6 +369,7 @@
       return;
     }
     if (message.type === 'hello') {
+      if (!isHost) return;
       if (simulation?.getState()) {
         connection?.send(
           { type: 'error', reason: 'started', detail: 'The mission has already launched.' },
@@ -356,7 +424,14 @@
         if (elected) status = `${elected.name} is now the host`;
       }
       const mine = players.find((player) => player.id === me);
-      if (mine) color = mine.color;
+      if (mine) {
+        color = mine.color;
+        if (!gameSnapshot && status.startsWith('Connected')) {
+          status = `In room ${code} — ${players.length} crew connected`;
+        }
+      } else if (!simulation && !gameSnapshot) {
+        connection?.send({ type: 'hello', version: CLIENT_VERSION, name, color }, hostPeerId);
+      }
       if (message.settings && typeof message.settings === 'object') {
         gameSettings = message.settings as unknown as GameSettings;
       }
@@ -398,6 +473,7 @@
       if (next.phase !== 'playing') {
         taskOpen = null;
         minimapOpen = false;
+        activeMonitor = null;
       }
       if (!next.meeting || next.meeting.phase === 'discussion') {
         myVoteChoice = null;
@@ -446,7 +522,9 @@
     localCompleted = [];
     taskOpen = null;
     minimapOpen = false;
+    activeMonitor = null;
     myVoteChoice = null;
+    localInput = { x: 0, y: 0 };
   }
 
   function assignPlayerColor(playerId: string, swatch: string) {
@@ -517,7 +595,7 @@
     simulation = createHostSimulation('demo-human');
     directory?.announce(null);
     location.hash = '';
-    status = 'Solo Demo ready — test suit colors, lobby chat, or launch match';
+    status = 'Solo Demo ready — customize suit or launch match';
   }
 
   function startGame() {
@@ -567,6 +645,7 @@
   }
 
   function move(dx: number, dy: number) {
+    localInput = { x: dx, y: dy };
     const command = { type: 'input', dx, dy, seq: ++inputSequence } as const;
     if (!connection && !demoMode) return;
     if (isHost) simulation?.receive(me, command as unknown as PeerData);
@@ -691,6 +770,80 @@
     return Boolean(self && self.alive && nearPowerSwitch({ x: self.x, y: self.y }));
   }
 
+  function atSecurityCams(): boolean {
+    const self = myPlayer();
+    return Boolean(
+      self && !gameSnapshot?.ventId && nearSecurityTerminal({ x: self.x, y: self.y }),
+    );
+  }
+
+  function atAdminTable(): boolean {
+    const self = myPlayer();
+    return Boolean(self && !gameSnapshot?.ventId && nearAdminTable({ x: self.x, y: self.y }));
+  }
+
+  function openMonitor(mode: 'cams' | 'admin') {
+    move(0, 0);
+    minimapOpen = false;
+    taskOpen = null;
+    activeMonitor = mode;
+    sendAction('watch-monitor', { target: mode });
+  }
+
+  function closeMonitor() {
+    if (!activeMonitor) return;
+    activeMonitor = null;
+    sendAction('watch-monitor', { target: 'none' });
+  }
+
+  function handlePrimaryUse() {
+    if (!gameSnapshot || gameSnapshot.phase !== 'playing') return;
+    if (activeMonitor) {
+      closeMonitor();
+      return;
+    }
+    if (taskOpen) return;
+    const self = myPlayer();
+    const alive = self?.alive ?? true;
+    if (alive && ownRole === 'impostor') {
+      if (gameSnapshot.ventId) {
+        sendAction('exit-vent');
+        return;
+      }
+      if (nearbyVent()) {
+        sendAction('enter-vent');
+        return;
+      }
+    }
+    if (alive && ownRole === 'crew' && gameSnapshot.sabotageActive && atPowerPanel()) {
+      sendAction('restore');
+      return;
+    }
+    const taskCandidate = ownRole === 'crew' ? nearbyTask() : null;
+    if (taskCandidate) {
+      move(0, 0);
+      taskOpen = taskCandidate;
+      return;
+    }
+    if (atSecurityCams()) {
+      openMonitor('cams');
+      return;
+    }
+    if (atAdminTable()) {
+      openMonitor('admin');
+      return;
+    }
+    if (
+      alive &&
+      !gameSnapshot.ventId &&
+      atEmergencyTable() &&
+      !gameSnapshot.sabotageActive &&
+      gameSnapshot.emergencyUsesLeft > 0
+    ) {
+      sendAction('emergency');
+    }
+  }
+
   function sync() {
     if (!connection || demoMode) return;
     connection.send({
@@ -729,7 +882,7 @@
     if (connection) await connection.leave();
     name = name.trim().slice(0, 18) || 'Pilot';
     localStorage.setItem('gaslighttogether-name', name);
-    const roomCode = requested?.toUpperCase() ?? createRoomCode();
+    const roomCode = requested?.trim().toUpperCase() || createRoomCode();
     status = 'Connecting to public signaling relays…';
     try {
       connection = await connectLobby(roomCode);
@@ -751,6 +904,7 @@
           const now = Date.now();
           peerLastSeen.set(peer, now);
           peerJoinedAt.set(peer, now);
+          connection?.send({ type: 'ping', sentAt: now }, peer);
           sync();
         } else {
           connection?.send({ type: 'hello', version: CLIENT_VERSION, name, color }, peer);
@@ -816,6 +970,11 @@
         }
         if (isHost) {
           const activePeers = new Set(connection.getPeerIds());
+          for (const peerId of activePeers) {
+            if (!players.some((player) => player.id === peerId)) {
+              connection.send({ type: 'ping', sentAt: now }, peerId);
+            }
+          }
           const staleIds = players
             .filter((player) => player.id !== me)
             .filter((player) => {
@@ -828,11 +987,20 @@
           for (const staleId of staleIds) {
             removeDisconnectedPeer(staleId);
           }
+        } else if (!gameSnapshot && (!hostPeerId || !players.some((player) => player.id === me))) {
+          connection.send({ type: 'hello', version: CLIENT_VERSION, name, color });
         }
         connection.send({ type: 'ping', sentAt: now });
-      }, 3_000);
-      if (!host) connection.send({ type: 'hello', version: CLIENT_VERSION, name, color });
-      location.hash = `join/${roomCode}`;
+      }, 2_500);
+      if (!host) {
+        connection.send({ type: 'hello', version: CLIENT_VERSION, name, color });
+        window.setTimeout(() => {
+          if (connection && !demoMode && !isHost && !hostPeerId && !gameSnapshot) {
+            connection.send({ type: 'hello', version: CLIENT_VERSION, name, color });
+          }
+        }, 1_000);
+      }
+      location.hash = `/join/${roomCode}`;
       status = host ? 'Room open — invite your crew' : 'Connected — waiting for lobby state';
       announceRoom();
     } catch (error) {
@@ -919,8 +1087,14 @@
   <title>{code ? `Crew ${code} · GaslightTogether` : 'GaslightTogether'}</title>
 </svelte:head>
 
-<main class="shell">
+<main
+  bind:this={shellEl}
+  class="shell"
+  class:in-game={Boolean(gameSnapshot)}
+  class:app-fullscreen={isFullscreen}
+>
   <div class="starfield" aria-hidden="true"></div>
+
   {#if gameSnapshot}
     {@const selfActor = myPlayer()}
     {@const selfAlive = selfActor?.alive ?? true}
@@ -941,492 +1115,353 @@
       gameSnapshot.emergencyUsesLeft > 0}
     {@const canUsePowerSwitch =
       selfAlive && ownRole === 'crew' && gameSnapshot.sabotageActive && atPowerPanel()}
-    {@const visibleMeetingChat = chat.filter((line) => !selfAlive || line.channel === 'crew')}
+    {@const canUseCams = atSecurityCams()}
+    {@const canUseAdmin = atAdminTable()}
+    {@const canUseGeneral =
+      Boolean(canUsePowerSwitch || nearTaskStation || canUseCams || canUseAdmin)}
     {@const ghostChatLines = chat.filter((line) => line.channel === 'ghost')}
+    {@const myTaskList = STATION_MAP.tasks.filter((t) => assignedTasks.includes(t.id))}
 
     <section class="game-screen">
       <header class="game-header">
-        <div>
-          <p class="eyebrow">THE SKELD · {code} · {gameSnapshot.roomName.toUpperCase()}</p>
+        <div class="header-sector">
           <h2>{gameSnapshot.phase === 'ended' ? 'Mission Complete' : gameSnapshot.roomName}</h2>
+          <span
+            class="role-label"
+            class:impostor={ownRole === 'impostor'}
+            class:ghost={!selfAlive}
+          >
+            {!selfAlive
+              ? `GHOST · ${ownRole === 'impostor' ? 'IMPOSTOR' : 'CREW'}`
+              : ownRole === 'impostor'
+                ? 'IMPOSTOR'
+                : 'CREWMATE'}
+          </span>
+          <span class="sector-meta">· ROOM {code} · {gameSnapshot.message}</span>
         </div>
-
-        <div class="role-chip" class:impostor={ownRole === 'impostor'} class:ghost={!selfAlive}>
-          {#if !selfAlive}
-            GHOST · {ownRole === 'impostor' ? 'IMPOSTOR' : 'CREW'}
-          {:else}
-            {ownRole === 'impostor' ? 'IMPOSTOR' : 'CREWMATE'}
-          {/if}
-        </div>
-
-        <button
-          class="map-toggle"
-          onclick={() => {
-            minimapOpen = !minimapOpen;
-            if (minimapOpen) move(0, 0);
-          }}
-        >
-          {minimapOpen ? 'CLOSE MAP' : 'MAP (M)'}
-        </button>
-
-        <button
-          class="icon-action"
-          onclick={() => {
-            settingsOpen = true;
-            move(0, 0);
-          }}
-        >
-          SETTINGS
-        </button>
 
         <div class="task-readout">
-          <span>SHARED TASKS</span>
-          <strong>{gameSnapshot.tasksDone} / {gameSnapshot.tasksTotal}</strong>
+          <span>TOTAL TASKS</span>
           <div class="progress">
             <i
               style={`--progress:${gameSnapshot.tasksTotal ? (gameSnapshot.tasksDone / gameSnapshot.tasksTotal) * 100 : 0}%`}
             ></i>
           </div>
+          <strong>{gameSnapshot.tasksDone}/{gameSnapshot.tasksTotal}</strong>
+        </div>
+
+        <div class="header-controls">
+          <button
+            class="hdr-btn"
+            onclick={() => {
+              minimapOpen = !minimapOpen;
+              if (minimapOpen) move(0, 0);
+            }}
+          >
+            {minimapOpen ? 'CLOSE MAP' : 'MAP (TAB)'}
+          </button>
+          <button class="hdr-btn" onclick={toggleFullscreen}>
+            {isFullscreen ? 'EXIT FULL' : 'FULLSCREEN (F)'}
+          </button>
+          <button
+            class="hdr-btn"
+            onclick={() => {
+              settingsOpen = true;
+              move(0, 0);
+            }}
+          >
+            SETTINGS
+          </button>
+          <button class="hdr-btn leave" onclick={exitRoom}>LEAVE</button>
         </div>
       </header>
 
-      <div class="game-layout">
-        <div class="game-board">
-          <GameCanvas
-            snapshot={{
-              players: gameSnapshot.players,
-              bodies: gameSnapshot.bodies,
-              selfId: gameSnapshot.selfId,
-              vision: gameSnapshot.vision,
-              visionScale: gameSnapshot.visionScale,
-              speed: gameSnapshot.speed,
-              input: { x: gameSnapshot.input.x, y: gameSnapshot.input.y },
-              phase: gameSnapshot.phase,
-              assignedTasks,
-              completedTasks: localCompleted,
-              allies,
-              sabotageActive: gameSnapshot.sabotageActive,
-              isImpostor: ownRole === 'impostor',
-              ventId: gameSnapshot.ventId,
-              ventTimeLeftMs: gameSnapshot.ventTimeLeftMs,
-              inputDisabled: Boolean(taskOpen || minimapOpen || settingsOpen),
-              joystickActive,
-              theme: THEMES[prefs.theme],
-              showRoomLabels: prefs.showRoomLabels,
-              reducedMotion: prefs.reducedMotion,
-              highContrastOutlines: prefs.highContrastOutlines,
-            }}
-            onMove={move}
-          />
+      <div class="game-viewport">
+        <GameCanvas
+          snapshot={{
+            players: gameSnapshot.players,
+            bodies: gameSnapshot.bodies,
+            selfId: gameSnapshot.selfId,
+            vision: gameSnapshot.vision,
+            visionScale: gameSnapshot.visionScale,
+            speed: gameSnapshot.speed,
+            input: { x: gameSnapshot.input.x, y: gameSnapshot.input.y },
+            localInput,
+            phase: gameSnapshot.phase,
+            assignedTasks,
+            completedTasks: localCompleted,
+            allies,
+            sabotageActive: gameSnapshot.sabotageActive,
+            isImpostor: ownRole === 'impostor',
+            ventId: gameSnapshot.ventId,
+            ventTimeLeftMs: gameSnapshot.ventTimeLeftMs,
+            camsActive: Boolean(gameSnapshot.camsActive),
+            inputDisabled: Boolean(taskOpen || minimapOpen || activeMonitor || settingsOpen),
+            joystickActive,
+            theme: THEMES[prefs.theme],
+            showRoomLabels: prefs.showRoomLabels,
+            reducedMotion: prefs.reducedMotion,
+            highContrastOutlines: prefs.highContrastOutlines,
+          }}
+          onMove={move}
+        />
 
-          {#if gameSnapshot.sabotageActive && gameSnapshot.phase === 'playing'}
-            <div class="sabotage-banner">
-              LIGHTS SABOTAGED · RESTORE POWER IN ELECTRICAL
-            </div>
-          {/if}
+        {#if gameSnapshot.phase === 'playing'}
+          <aside class="floating-tasks">
+            <button class="tasks-toggle" onclick={() => (tasksExpanded = !tasksExpanded)}>
+              <span>
+                {ownRole === 'impostor'
+                  ? 'IMPOSTOR BRIEF'
+                  : `TASKS (${localCompleted.length}/${myTaskList.length})`}
+              </span>
+              <span>{tasksExpanded ? '−' : '+'}</span>
+            </button>
 
-          <div class="map-label" class:with-joystick={prefs.touchPadMode === 'always'}>
-            WASD / ARROWS · M MAP · V VENT
-          </div>
-
-          {#if gameSnapshot.phase === 'playing' && prefs.touchPadMode !== 'off'}
-            <TouchJoystick
-              alwaysVisible={prefs.touchPadMode === 'always'}
-              disabled={Boolean(currentInsideVent || taskOpen || minimapOpen || settingsOpen)}
-              onMove={move}
-              onActiveChange={(active) => (joystickActive = active)}
-            />
-          {/if}
-
-          {#if gameSnapshot.phase === 'playing' && currentInsideVent}
-            <div class="vent-status-pill">
-              <span>IN {roomNameById(STATION_MAP, currentInsideVent.room).toUpperCase()} VENT</span>
-              <strong class:urgent={ventSec <= 5}>{ventSec}s LEFT</strong>
-            </div>
-            <div class="vent-radial-ring" aria-label="Linked vent directions">
-              {#each linkedVentsFor(currentInsideVent) as dest (dest.id)}
-                <button
-                  class="vent-arrow-btn"
-                  style={ventDirectionStyle(currentInsideVent, dest)}
-                  title={`Travel to ${roomNameById(STATION_MAP, dest.room)}`}
-                  onclick={() => {
-                    playUiTone(480);
-                    sendAction('vent', { target: dest.id });
-                  }}
-                >
-                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                    <path d="M5 10h9V6l7 6-7 6v-4H5z" />
-                  </svg>
-                  <span>{roomNameById(STATION_MAP, dest.room).toUpperCase()}</span>
-                </button>
-              {/each}
-            </div>
-          {/if}
-
-          {#if gameSnapshot.phase === 'playing'}
-            <div class="hud-actions-dock" aria-label="Player actions">
-              {#if ownRole === 'crew'}
-                <button
-                  class="hud-btn use-btn"
-                  class:is-ready={Boolean(nearTaskStation || canUsePowerSwitch)}
-                  disabled={!nearTaskStation && !canUsePowerSwitch}
-                  onclick={() => {
-                    if (canUsePowerSwitch) sendAction('restore');
-                    else if (nearTaskStation) {
-                      move(0, 0);
-                      taskOpen = nearTaskStation;
-                    }
-                  }}
-                >
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-                    <path d="M14.7 6.3a4 4 0 0 0-5.4 5.4l-5.6 5.6a1.5 1.5 0 0 0 2.1 2.1l5.6-5.6a4 4 0 0 0 5.4-5.4l-2.3 2.3-2.1-2.1 2.3-2.3z" />
-                  </svg>
-                  <span>{canUsePowerSwitch ? 'FIX' : 'USE'}</span>
-                </button>
-              {/if}
-
-              {#if selfAlive && ownRole === 'impostor'}
-                {#if currentInsideVent}
-                  <button
-                    class="hud-btn vent-btn is-ready"
-                    onclick={() => sendAction('exit-vent')}
-                  >
-                    <span class="hud-timer-badge" class:urgent={ventSec <= 5}>{ventSec}s</span>
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-                      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-                      <polyline points="16 17 21 12 16 7" />
-                      <line x1="21" y1="12" x2="9" y2="12" />
-                    </svg>
-                    <span>EXIT</span>
-                  </button>
-                {:else}
-                  <button
-                    class="hud-btn vent-btn"
-                    class:is-ready={Boolean(nearVentGrate)}
-                    disabled={!nearVentGrate}
-                    onclick={() => sendAction('enter-vent')}
-                  >
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-                      <rect x="3" y="5" width="18" height="14" rx="2" />
-                      <line x1="8" y1="8" x2="8" y2="16" />
-                      <line x1="12" y1="8" x2="12" y2="16" />
-                      <line x1="16" y1="8" x2="16" y2="16" />
-                    </svg>
-                    <span>VENT</span>
-                  </button>
-                {/if}
-
-                {#if gameSettings.visionSabotage}
-                  <button
-                    class="hud-btn sabotage-btn"
-                    class:is-ready={!gameSnapshot.sabotageActive && sabotageSec === 0}
-                    disabled={gameSnapshot.sabotageActive || sabotageSec > 0}
-                    onclick={() => sendAction('sabotage')}
-                  >
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-                      <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
-                    </svg>
-                    <span>SABO</span>
-                    {#if sabotageSec > 0 && !gameSnapshot.sabotageActive}
-                      <span class="hud-cooldown">{sabotageSec}</span>
-                    {/if}
-                  </button>
-                {/if}
-
-                <button
-                  class="hud-btn kill-btn"
-                  class:is-ready={killSec === 0 && Boolean(nearKillTarget)}
-                  disabled={killSec > 0 || !nearKillTarget}
-                  onclick={() => nearKillTarget && sendAction('kill', { target: nearKillTarget.id })}
-                >
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-                    <circle cx="12" cy="12" r="8" />
-                    <line x1="12" y1="2" x2="12" y2="6" />
-                    <line x1="12" y1="18" x2="12" y2="22" />
-                    <line x1="2" y1="12" x2="6" y2="12" />
-                    <line x1="18" y1="12" x2="22" y2="12" />
-                  </svg>
-                  <span>KILL</span>
-                  {#if killSec > 0}
-                    <span class="hud-cooldown">{killSec}</span>
-                  {/if}
-                </button>
-              {/if}
-
-              {#if selfAlive}
-                <button
-                  class="hud-btn report-btn"
-                  class:is-ready={Boolean(nearDeadBody)}
-                  disabled={!nearDeadBody}
-                  onclick={() => nearDeadBody && sendAction('report', { target: nearDeadBody.id })}
-                >
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-                    <path d="M3 11l18-5v12L3 13v-2z" />
-                    <path d="M11.6 16.8a3 3 0 1 1-5.8-1.6" />
-                  </svg>
-                  <span>REPORT</span>
-                </button>
-
-                <button
-                  class="hud-btn emergency-btn"
-                  class:is-ready={canCallEmergency}
-                  disabled={!canCallEmergency}
-                  onclick={() => sendAction('emergency')}
-                >
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-                    <circle cx="12" cy="13" r="6" />
-                    <line x1="12" y1="3" x2="12" y2="5" />
-                    <line x1="5.5" y1="6.5" x2="7" y2="8" />
-                    <line x1="18.5" y1="6.5" x2="17" y2="8" />
-                  </svg>
-                  <span>CALL</span>
-                </button>
-              {/if}
-            </div>
-          {/if}
-
-          {#if gameSnapshot.phase === 'ended'}
-            <div class="end-overlay">
-              <p class="eyebrow">MISSION RESULT</p>
-              <h3>{gameSnapshot.winner === 'crew' ? 'Station Secured' : 'Impostors Win'}</h3>
-              <p>{gameSnapshot.message}</p>
-              <div class="role-result-grid">
-                {#each gameSnapshot.revealedRoles ?? [] as revealed (revealed.id)}
-                  {@const member = players.find((player) => player.id === revealed.id)}
-                  <div class="role-result" class:impostor-role={revealed.role === 'impostor'}>
-                    <span class="avatar" style={`--player:${member?.color ?? '#667'}`}></span>
-                    <span>{member?.name ?? revealed.id}</span>
-                    <strong>{revealed.role.toUpperCase()}</strong>
-                  </div>
-                {/each}
-              </div>
-              <button class="secondary" onclick={returnToLobby}>
-                {isHost ? 'BACK TO LOBBY' : 'LEAVE ROOM'}
-              </button>
-            </div>
-          {/if}
-
-          {#if gameSnapshot.meeting && gameSnapshot.phase !== 'ended'}
-            {@const meetingInfo = gameSnapshot.meeting}
-            {@const secondsLeft = Math.max(0, Math.ceil((meetingInfo.endsAt - nowMs) / 1000))}
-            {@const hasVoted = meetingInfo.votedIds.includes(gameSnapshot.selfId)}
-            {@const allVotes = meetingInfo.votes}
-
-            <div class="meeting-overlay">
-              <div class="meeting-head">
-                <div>
-                  <p class="eyebrow">
-                    {meetingInfo.kind === 'body' ? 'BODY REPORTED' : 'EMERGENCY MEETING'} ·
-                    {meetingInfo.reporterName.toUpperCase()}
+            {#if tasksExpanded}
+              <div class="tasks-body">
+                {#if ownRole === 'impostor'}
+                  <p class="impostor-brief">
+                    Sabotage lights in Electrical, travel vents with E, and eliminate crewmates.
                   </p>
-                  <h3>
-                    {#if meetingInfo.phase === 'discussion'}
-                      Discussion
-                    {:else if meetingInfo.phase === 'voting'}
-                      Cast Your Vote
-                    {:else}
-                      Vote Results
-                    {/if}
-                  </h3>
-                  <p class="meeting-subtitle">{gameSnapshot.message}</p>
-                </div>
-                <div class="meeting-timer">
-                  {meetingInfo.phase.toUpperCase()} · {secondsLeft}s
-                </div>
+                {:else}
+                  {#each myTaskList as taskItem (taskItem.id)}
+                    {@const done = localCompleted.includes(taskItem.id)}
+                    <div class="task-line" class:done>
+                      <span>{done ? '✓ ' : ''}{taskItem.name}</span>
+                      <small>{roomNameById(STATION_MAP, taskItem.room)}</small>
+                    </div>
+                  {/each}
+                {/if}
+
+                {#if !selfAlive}
+                  <div class="ghost-rail-box">
+                    <div class="ghost-rail-log" bind:this={ghostChatEl}>
+                      {#each ghostChatLines as line, index (`ghost-${line.id}-${line.at}-${index}`)}
+                        <p><b style={`color:${line.color}`}>{line.name}:</b> {line.text}</p>
+                      {:else}
+                        <p class="impostor-brief">Ghost channel silent.</p>
+                      {/each}
+                    </div>
+                    <form onsubmit={sendChat}>
+                      <input bind:value={chatDraft} maxlength="240" placeholder="Ghost chat…" />
+                      <button type="submit">↗</button>
+                    </form>
+                  </div>
+                {/if}
               </div>
+            {/if}
+          </aside>
+        {/if}
 
-              <div class="meeting-grid">
-                <div class="meeting-ballots">
-                  {#if meetingInfo.phase === 'reveal'}
-                    <div class="reveal-banner">{gameSnapshot.message}</div>
-                  {/if}
-                  <div class="vote-list">
-                    {#each meetingInfo.players as candidate (candidate.id)}
-                      {@const voterList = allVotes
-                        ? Object.entries(allVotes)
-                            .filter(([, target]) => target === candidate.id)
-                            .map(([voterId]) => meetingInfo.players.find((p) => p.id === voterId))
-                            .filter(Boolean)
-                        : []}
-                      <button
-                        class="vote-card"
-                        class:my-vote={myVoteChoice === candidate.id}
-                        class:dead-candidate={!candidate.alive}
-                        disabled={meetingInfo.phase !== 'voting' ||
-                          !selfAlive ||
-                          !candidate.alive ||
-                          hasVoted}
-                        onclick={() => castBallot(candidate.id)}
-                      >
-                        <div class="vote-card-top">
-                          <span class="avatar" style={`--player:${candidate.color}`}></span>
-                          <strong
-                            class:ally-impostor={ownRole === 'impostor' && allies.includes(candidate.id)}
-                          >
-                            {candidate.name}
-                          </strong>
-                          {#if !candidate.alive}
-                            <span class="vote-status">OUT</span>
-                          {:else if meetingInfo.votedIds.includes(candidate.id)}
-                            <span class="vote-status">VOTED</span>
-                          {/if}
-                        </div>
-                        {#if voterList.length > 0}
-                          <div class="vote-pips" aria-label="Votes cast for candidate">
-                            {#each voterList as voter (voter?.id)}
-                              <span
-                                class="vote-pip"
-                                title={voter?.name}
-                                style={`--pip-color:${voter?.color ?? '#999'}`}
-                              ></span>
-                            {/each}
-                          </div>
-                        {/if}
-                      </button>
-                    {/each}
+        {#if gameSnapshot.sabotageActive && gameSnapshot.phase === 'playing'}
+          <div class="alert-banner">
+            LIGHTS SABOTAGED · RESTORE POWER IN ELECTRICAL
+          </div>
+        {:else if gameSnapshot.phase === 'playing' && currentInsideVent}
+          <div class="alert-banner vent">
+            <span>IN {roomNameById(STATION_MAP, currentInsideVent.room).toUpperCase()} VENT · </span>
+            <strong class:urgent={ventSec <= 5}>{ventSec}s LEFT</strong>
+          </div>
+        {/if}
 
-                    {#if meetingInfo.phase !== 'discussion'}
-                      {@const skipVoters = allVotes
-                        ? Object.entries(allVotes)
-                            .filter(([, target]) => target === 'skip')
-                            .map(([voterId]) => meetingInfo.players.find((p) => p.id === voterId))
-                            .filter(Boolean)
-                        : []}
-                      <button
-                        class="vote-card skip-vote"
-                        class:my-vote={myVoteChoice === 'skip'}
-                        disabled={meetingInfo.phase !== 'voting' || !selfAlive || hasVoted}
-                        onclick={() => castBallot('skip')}
-                      >
-                        <div class="vote-card-top">
-                          <strong>SKIP VOTE</strong>
-                          {#if hasVoted && myVoteChoice === 'skip'}
-                            <span class="vote-status">LOCKED</span>
-                          {/if}
-                        </div>
-                        {#if skipVoters.length > 0}
-                          <div class="vote-pips" aria-label="Players who skipped">
-                            {#each skipVoters as voter (voter?.id)}
-                              <span
-                                class="vote-pip"
-                                title={voter?.name}
-                                style={`--pip-color:${voter?.color ?? '#999'}`}
-                              ></span>
-                            {/each}
-                          </div>
-                        {/if}
-                      </button>
-                    {/if}
-                  </div>
-                </div>
-
-                <div class="meeting-chat">
-                  <div class="meeting-chat-head">
-                    <span>{selfAlive ? 'MEETING CHAT' : 'MEETING + GHOST CHAT'}</span>
-                    <span>{selfAlive ? 'ALIVE ONLY' : 'GHOST PRIVATE SEND'}</span>
-                  </div>
-                  <div class="meeting-chat-log" bind:this={meetingChatEl}>
-                    {#each visibleMeetingChat as line, index (`${line.id}-${line.at}-${index}`)}
-                      <div class="chat-entry" class:ghost-entry={line.channel === 'ghost'}>
-                        <span class="chat-dot" style={`background:${line.color}`}></span>
-                        <div class="chat-entry-body">
-                          {#if line.channel === 'ghost'}<small>[GHOST]</small>{/if}
-                          <b>{line.name}</b>
-                          <span>{line.text}</span>
-                        </div>
-                      </div>
-                    {:else}
-                      <p class="muted">No messages yet. Share what you saw.</p>
-                    {/each}
-                  </div>
-                  <form onsubmit={sendChat}>
-                    <input
-                      bind:value={chatDraft}
-                      maxlength="240"
-                      placeholder={selfAlive
-                        ? 'Speak to the crew…'
-                        : 'Ghost chat (hidden from alive crew)…'}
-                    />
-                    <button>SEND</button>
-                  </form>
-                </div>
-              </div>
-            </div>
-          {/if}
+        <div class="map-label" class:with-joystick={prefs.touchPadMode === 'always'}>
+          WASD · E USE · TAB MAP · F FULLSCREEN
         </div>
 
-        <aside class="game-rail">
-          <div class="objectives">
-            <p class="eyebrow">{selfAlive ? 'CURRENT OBJECTIVE' : 'GHOST STATUS'}</p>
-            <h3>{gameSnapshot.message}</h3>
-            <p>
-              {#if !selfAlive}
-                You are eliminated. Complete remaining tasks and talk in Ghost Chat.
-              {:else if ownRole === 'impostor'}
-                Blend in, sabotage systems, use vents, and eliminate the crew.
-              {:else}
-                Finish your assigned station tasks and meet at the Cafeteria table to call meetings.
-              {/if}
-            </p>
-          </div>
+        {#if gameSnapshot.phase === 'playing' && prefs.touchPadMode !== 'off'}
+          <TouchJoystick
+            alwaysVisible={prefs.touchPadMode === 'always'}
+            disabled={Boolean(
+              currentInsideVent || taskOpen || minimapOpen || activeMonitor || settingsOpen,
+            )}
+            onMove={move}
+            onActiveChange={(active) => (joystickActive = active)}
+          />
+        {/if}
 
-          {#if gameSnapshot.phase === 'playing'}
-            {#if ownRole === 'crew' && nearTaskStation}
+        {#if gameSnapshot.phase === 'playing' && currentInsideVent}
+          <div class="vent-radial-ring" aria-label="Linked vent directions">
+            {#each linkedVentsFor(currentInsideVent) as dest (dest.id)}
               <button
-                class="action-button primary-action"
+                class="vent-arrow-btn"
+                style={ventDirectionStyle(currentInsideVent, dest)}
+                title={`Travel to ${roomNameById(STATION_MAP, dest.room)}`}
                 onclick={() => {
-                  move(0, 0);
-                  taskOpen = nearTaskStation;
+                  playUiTone(480);
+                  sendAction('vent', { target: dest.id });
                 }}
               >
-                DO TASK · {nearTaskStation.name}
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M5 10h9V6l7 6-7 6v-4H5z" />
+                </svg>
+                <span>{roomNameById(STATION_MAP, dest.room).toUpperCase()}</span>
               </button>
-            {/if}
+            {/each}
+          </div>
+        {/if}
 
-            {#if selfAlive && ownRole === 'crew' && gameSnapshot.sabotageActive}
+        {#if gameSnapshot.phase === 'playing'}
+          <div class="hud-actions-dock" aria-label="Player actions">
+            {#if ownRole === 'crew' || canUseCams || canUseAdmin}
               <button
-                class="action-button"
-                disabled={!canUsePowerSwitch}
-                onclick={() => sendAction('restore')}
+                class="hud-btn use-btn"
+                class:is-ready={canUseGeneral}
+                disabled={!canUseGeneral}
+                onclick={() => {
+                  if (canUsePowerSwitch) sendAction('restore');
+                  else if (nearTaskStation) {
+                    move(0, 0);
+                    taskOpen = nearTaskStation;
+                  } else if (canUseCams) openMonitor('cams');
+                  else if (canUseAdmin) openMonitor('admin');
+                }}
               >
-                {canUsePowerSwitch ? 'RESTORE POWER' : 'GO TO ELECTRICAL PANEL'}
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                  <path d="M14.7 6.3a4 4 0 0 0-5.4 5.4l-5.6 5.6a1.5 1.5 0 0 0 2.1 2.1l5.6-5.6a4 4 0 0 0 5.4-5.4l-2.3 2.3-2.1-2.1 2.3-2.3z" />
+                </svg>
+                <span>
+                  {canUsePowerSwitch
+                    ? 'FIX'
+                    : nearTaskStation
+                      ? 'USE'
+                      : canUseCams
+                        ? 'CAMS'
+                        : canUseAdmin
+                          ? 'ADMIN'
+                          : 'USE'}
+                </span>
               </button>
             {/if}
 
-            {#if selfAlive && ownRole === 'impostor' && currentInsideVent}
-              <button class="action-button primary-action" onclick={() => sendAction('exit-vent')}>
-                EXIT VENT · {ventSec}s
+            {#if selfAlive && ownRole === 'impostor'}
+              {#if currentInsideVent}
+                <button class="hud-btn vent-btn is-ready" onclick={() => sendAction('exit-vent')}>
+                  <span class="hud-timer-badge" class:urgent={ventSec <= 5}>{ventSec}s</span>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                    <polyline points="16 17 21 12 16 7" />
+                    <line x1="21" y1="12" x2="9" y2="12" />
+                  </svg>
+                  <span>EXIT</span>
+                </button>
+              {:else}
+                <button
+                  class="hud-btn vent-btn"
+                  class:is-ready={Boolean(nearVentGrate)}
+                  disabled={!nearVentGrate}
+                  onclick={() => sendAction('enter-vent')}
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <rect x="3" y="5" width="18" height="14" rx="2" />
+                    <line x1="8" y1="8" x2="8" y2="16" />
+                    <line x1="12" y1="8" x2="12" y2="16" />
+                    <line x1="16" y1="8" x2="16" y2="16" />
+                  </svg>
+                  <span>VENT</span>
+                </button>
+              {/if}
+
+              {#if gameSettings.visionSabotage}
+                <button
+                  class="hud-btn sabotage-btn"
+                  class:is-ready={!gameSnapshot.sabotageActive && sabotageSec === 0}
+                  disabled={gameSnapshot.sabotageActive || sabotageSec > 0}
+                  onclick={() => sendAction('sabotage')}
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+                  </svg>
+                  <span>SABO</span>
+                  {#if sabotageSec > 0 && !gameSnapshot.sabotageActive}
+                    <span class="hud-cooldown">{sabotageSec}</span>
+                  {/if}
+                </button>
+              {/if}
+
+              <button
+                class="hud-btn kill-btn"
+                class:is-ready={killSec === 0 && Boolean(nearKillTarget)}
+                disabled={killSec > 0 || !nearKillTarget}
+                onclick={() => nearKillTarget && sendAction('kill', { target: nearKillTarget.id })}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                  <circle cx="12" cy="12" r="8" />
+                  <line x1="12" y1="2" x2="12" y2="6" />
+                  <line x1="12" y1="18" x2="12" y2="22" />
+                  <line x1="2" y1="12" x2="6" y2="12" />
+                  <line x1="18" y1="12" x2="22" y2="12" />
+                </svg>
+                <span>KILL</span>
+                {#if killSec > 0}
+                  <span class="hud-cooldown">{killSec}</span>
+                {/if}
               </button>
             {/if}
-          {/if}
 
-          {#if !selfAlive && gameSnapshot.phase === 'playing'}
-            <div class="rail-chat">
-              <div class="meeting-chat-head">
-                <span>GHOST CHAT</span>
-                <span>DEAD ONLY</span>
-              </div>
-              <div class="rail-chat-log" bind:this={ghostChatEl}>
-                {#each ghostChatLines as line, index (`ghost-${line.id}-${line.at}-${index}`)}
-                  <p><b style={`color:${line.color}`}>{line.name}:</b> {line.text}</p>
-                {:else}
-                  <p class="muted">No ghost messages yet.</p>
-                {/each}
-              </div>
-              <form onsubmit={sendChat}>
-                <input bind:value={chatDraft} maxlength="240" placeholder="Whisper as ghost…" />
-                <button>↗</button>
-              </form>
-            </div>
-          {/if}
+            {#if selfAlive}
+              <button
+                class="hud-btn report-btn"
+                class:is-ready={Boolean(nearDeadBody)}
+                disabled={!nearDeadBody}
+                onclick={() => nearDeadBody && sendAction('report', { target: nearDeadBody.id })}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                  <path d="M3 11l18-5v12L3 13v-2z" />
+                  <path d="M11.6 16.8a3 3 0 1 1-5.8-1.6" />
+                </svg>
+                <span>REPORT</span>
+              </button>
 
-          <button class="exit" onclick={exitRoom}>LEAVE MISSION ↗</button>
-        </aside>
+              <button
+                class="hud-btn emergency-btn"
+                class:is-ready={canCallEmergency}
+                disabled={!canCallEmergency}
+                onclick={() => sendAction('emergency')}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                  <circle cx="12" cy="13" r="6" />
+                  <line x1="12" y1="3" x2="12" y2="5" />
+                  <line x1="5.5" y1="6.5" x2="7" y2="8" />
+                  <line x1="18.5" y1="6.5" x2="17" y2="8" />
+                </svg>
+                <span>CALL</span>
+              </button>
+            {/if}
+          </div>
+        {/if}
+
+        {#if gameSnapshot.phase === 'ended'}
+          <EndOverlay
+            winner={gameSnapshot.winner}
+            message={gameSnapshot.message}
+            revealedRoles={gameSnapshot.revealedRoles ?? []}
+            {players}
+            {isHost}
+            onReturn={returnToLobby}
+          />
+        {/if}
+
+        {#if gameSnapshot.meeting && gameSnapshot.phase !== 'ended'}
+          <MeetingOverlay
+            meetingInfo={gameSnapshot.meeting}
+            message={gameSnapshot.message}
+            selfId={gameSnapshot.selfId}
+            {selfAlive}
+            {ownRole}
+            {allies}
+            {myVoteChoice}
+            {chat}
+            bind:chatDraft
+            onVote={castBallot}
+            onSendChat={sendChat}
+          />
+        {/if}
       </div>
 
       {#if taskOpen}
         <TaskPanel
           task={taskOpen}
+          playerColor={selfActor?.color ?? color}
           onClose={() => (taskOpen = null)}
           onComplete={(taskId) => sendAction('task', { taskId })}
         />
@@ -1443,313 +1478,64 @@
           onClose={() => (minimapOpen = false)}
         />
       {/if}
+
+      {#if activeMonitor === 'cams'}
+        <SecurityCamsModal
+          feeds={gameSnapshot.camFeeds ??
+            (STATION_MAP.cameras ?? []).map((cam) => ({
+              ...cam,
+              players: [],
+              bodies: [],
+            }))}
+          sabotageActive={gameSnapshot.sabotageActive}
+          onClose={closeMonitor}
+        />
+      {:else if activeMonitor === 'admin'}
+        <AdminMapModal
+          roomCounts={gameSnapshot.adminCounts ?? {}}
+          onClose={closeMonitor}
+        />
+      {/if}
     </section>
   {:else if !connection && !demoMode}
-    <section class="home panel">
-      <div class="home-top-row">
-        <div class="brand-mark"><span></span><i></i></div>
-        <button class="icon-action" onclick={() => (settingsOpen = true)}>SETTINGS & THEMES</button>
-      </div>
-      <p class="eyebrow">MULTIPLAYER SOCIAL DEDUCTION</p>
-      <h1>GASLIGHT<br /><em>TOGETHER</em></h1>
-      <p class="intro">
-        Something is moving through the dark.<br />Keep The Skeld running. Trust your instincts.
-      </p>
-
-      <label class="field-label" for="pilot-name">CALLSIGN</label>
-      <input id="pilot-name" maxlength="18" bind:value={name} placeholder="Enter a callsign" />
-
-      <button class="primary" onclick={() => connect(true)}>CREATE ROOM <span>↗</span></button>
-      <div class="join-row">
-        <input
-          bind:value={codeInput}
-          maxlength="5"
-          placeholder="ROOM CODE"
-          aria-label="Room code"
-          oninput={() => (codeInput = codeInput.toUpperCase())}
-        />
-        <button
-          class="secondary"
-          disabled={codeInput.trim().length !== 5}
-          onclick={() => connect(false, codeInput)}
-        >
-          JOIN
-        </button>
-      </div>
-
-      <div class="home-utility-row">
-        <a
-          class="lobby-back-link"
-          href="https://kakteen.github.io/Kakteen-Lobby/"
-          rel="noopener noreferrer"
-        >
-          ← KAKTEEN LOBBY
-        </a>
-        <button class="demo-chip-btn" onclick={startDemoLobby}>SOLO DEMO ↗</button>
-      </div>
-
-      <div class="public-browser">
-        <div class="manifest-title">
-          <span>PUBLIC ROOMS</span>
-          <span>{publicLobbies.length} LIVE</span>
-        </div>
-        {#each publicLobbies as listing (listing.code)}
-          <button
-            class="public-room"
-            onclick={() => connect(false, listing.code)}
-            disabled={listing.inGame || listing.players >= listing.maxPlayers}
-          >
-            <span>
-              <b>{listing.name}</b>
-              <small>
-                {listing.version === CLIENT_VERSION
-                  ? listing.inGame
-                    ? 'MISSION IN PROGRESS'
-                    : 'OPEN CREW'
-                  : 'VERSION MISMATCH'}
-              </small>
-            </span>
-            <strong>{listing.players}/{listing.maxPlayers}</strong>
-            <i>JOIN ↗</i>
-          </button>
-        {:else}
-          <p class="muted">Listening for open rooms on public relays…</p>
-        {/each}
-      </div>
-      <p class="status">● {status}</p>
-      <p class="network-note">PEER-TO-PEER · SUIT COLOR SELECTED IN LOBBY</p>
-    </section>
+    <HomeScreen
+      bind:name
+      bind:codeInput
+      {status}
+      {publicLobbies}
+      {isFullscreen}
+      onConnect={connect}
+      onStartDemo={startDemoLobby}
+      onOpenSettings={() => (settingsOpen = true)}
+      onToggleFullscreen={toggleFullscreen}
+    />
   {:else}
-    {@const myLobbyPlayer = players.find((player) => player.id === me)}
-    <section class="lobby panel">
-      <header class="lobby-head">
-        <div>
-          <p class="eyebrow">{demoMode ? 'LOCAL PRACTICE SANDBOX' : 'CREW MANIFEST'}</p>
-          <h2>{demoMode ? 'SOLO ' : 'ROOM '}<em>{code}</em></h2>
-        </div>
-        <div class="lobby-head-actions">
-          <button class="icon-action" onclick={() => (settingsOpen = true)}>SETTINGS</button>
-          <button class="exit" onclick={exitRoom}>LEAVE ↗</button>
-        </div>
-      </header>
-
-      {#if demoMode}
-        <div class="demo-banner">
-          <span>Demo bots simulate tasks, meetings, votes, and sabotage locally.</span>
-          <div class="demo-role-toggle" role="group" aria-label="Demo role selection">
-            <button
-              class:active={demoRoleChoice === 'random'}
-              onclick={() => (demoRoleChoice = 'random')}
-            >
-              RANDOM
-            </button>
-            <button
-              class:active={demoRoleChoice === 'crew'}
-              onclick={() => (demoRoleChoice = 'crew')}
-            >
-              CREWMATE
-            </button>
-            <button
-              class:active={demoRoleChoice === 'impostor'}
-              onclick={() => (demoRoleChoice = 'impostor')}
-            >
-              IMPOSTOR
-            </button>
-          </div>
-        </div>
-      {:else}
-        <button class="invite" onclick={copyInvite}>
-          <span>INVITE LINK</span>
-          <strong>#{`/join/${code}`}</strong>
-          <b>↗</b>
-        </button>
-      {/if}
-
-      <div class="lobby-color-section">
-        <div class="color-header">
-          <span class="color-label">SUIT COLOR</span>
-          <span class="color-hint">CLAIMED COLORS ARE LOCKED</span>
-        </div>
-        <div class="colors" aria-label="Choose suit color in lobby">
-          {#each PLAYER_COLORS as swatch (swatch)}
-            {@const owner = players.find((player) => player.color === swatch)}
-            {@const isMine = owner?.id === me}
-            {@const isTaken = Boolean(owner && owner.id !== me)}
-            <button
-              class="color-swatch"
-              class:selected={isMine}
-              class:taken={isTaken}
-              disabled={isTaken}
-              style={`--swatch:${swatch}`}
-              title={isTaken ? `Used by ${owner?.name}` : isMine ? 'Your suit color' : 'Select suit color'}
-              aria-label={isTaken
-                ? `Color ${swatch} used by ${owner?.name}`
-                : `Select suit color ${swatch}`}
-              onclick={() => chooseColor(swatch)}
-            >
-              {#if isMine}
-                <span class="swatch-mark">✓</span>
-              {:else if isTaken}
-                <span class="swatch-mark">✕</span>
-              {/if}
-            </button>
-          {/each}
-        </div>
-      </div>
-
-      <details class="settings-panel">
-        <summary>MISSION PARAMETERS · {isHost ? 'HOST CONTROLS' : 'READ ONLY'}</summary>
-        <div class="settings-grid">
-          <label>
-            MAX CREW
-            <select bind:value={gameSettings.maxPlayers} disabled={!isHost} onchange={sync}>
-              {#each [4, 5, 6, 7, 8, 9, 10] as n (n)}<option value={n}>{n}</option>{/each}
-            </select>
-          </label>
-          <label>
-            IMPOSTORS
-            <select bind:value={gameSettings.impostors} disabled={!isHost} onchange={sync}>
-              {#each [1, 2, 3] as n (n)}<option value={n}>{n}</option>{/each}
-            </select>
-          </label>
-          <label>
-            KILL COOLDOWN
-            <select bind:value={gameSettings.killCooldown} disabled={!isHost} onchange={sync}>
-              {#each [15, 20, 24, 30, 40] as n (n)}<option value={n}>{n}s</option>{/each}
-            </select>
-          </label>
-          <label>
-            VENT DURATION
-            <select bind:value={gameSettings.ventSeconds} disabled={!isHost} onchange={sync}>
-              {#each [10, 15, 20, 30, 45] as n (n)}<option value={n}>{n}s</option>{/each}
-            </select>
-          </label>
-          <label>
-            PLAYER SPEED
-            <select bind:value={gameSettings.speed} disabled={!isHost} onchange={sync}>
-              {#each [120, 150, 165, 185, 210] as n (n)}<option value={n}>{n}</option>{/each}
-            </select>
-          </label>
-          <label>
-            VISION RADIUS
-            <select bind:value={gameSettings.vision} disabled={!isHost} onchange={sync}>
-              {#each [160, 210, 240, 300, 340] as n (n)}<option value={n}>{n}</option>{/each}
-            </select>
-          </label>
-          <label>
-            TASKS EACH
-            <select bind:value={gameSettings.taskCount} disabled={!isHost} onchange={sync}>
-              {#each [3, 4, 5, 6, 7] as n (n)}<option value={n}>{n}</option>{/each}
-            </select>
-          </label>
-          <label>
-            DISCUSSION
-            <select bind:value={gameSettings.discussionSeconds} disabled={!isHost} onchange={sync}>
-              {#each [15, 30, 45, 60] as n (n)}<option value={n}>{n}s</option>{/each}
-            </select>
-          </label>
-          <label>
-            VOTING
-            <select bind:value={gameSettings.votingSeconds} disabled={!isHost} onchange={sync}>
-              {#each [20, 30, 45, 60] as n (n)}<option value={n}>{n}s</option>{/each}
-            </select>
-          </label>
-          <label class="toggle">
-            <input type="checkbox" bind:checked={privateRoom} disabled={!isHost} onchange={sync} />
-            PRIVATE ROOM
-          </label>
-          <label class="toggle">
-            <input
-              type="checkbox"
-              bind:checked={gameSettings.visionSabotage}
-              disabled={!isHost}
-              onchange={sync}
-            />
-            LIGHTS SABOTAGE
-          </label>
-        </div>
-      </details>
-
-      <div class="manifest-title">
-        <span>ON STATION</span>
-        <span>{players.length} / {gameSettings.maxPlayers}</span>
-      </div>
-      <div class="roster">
-        {#each players as player (player.id)}
-          <div class="player">
-            <span class="avatar" style={`--player:${player.color}`}></span>
-            <span class="player-name">{player.name}{player.id === me ? ' (you)' : ''}</span>
-            {#if player.host}<span class="tag">HOST</span>{/if}
-            <span class="ready" class:is-ready={player.ready}>
-              {player.ready ? 'READY' : 'STANDBY'}
-            </span>
-            {#if isHost && player.id !== me}
-              <button
-                class="kick-button"
-                aria-label={`Remove ${player.name}`}
-                onclick={() => sendAction('kick', { target: player.id })}
-              >
-                ×
-              </button>
-            {/if}
-          </div>
-        {/each}
-        {#each Array.from({ length: Math.max(0, 4 - players.length) }, (_, index) => index) as slot (slot)}
-          <div class="player empty">
-            <span class="avatar"></span>
-            <span>Awaiting signal…</span>
-          </div>
-        {/each}
-      </div>
-
-      <div class="lobby-bottom">
-        <div class="chatbox">
-          <div class="manifest-title">
-            <span>CREW COMMS</span>
-            <span>LOBBY CHAT</span>
-          </div>
-          <div class="chat-log" bind:this={lobbyChatEl}>
-            {#each chat as line, index (`lobby-${line.id}-${line.at}-${index}`)}
-              <p>
-                <b class="chat-author" style={`color:${line.color}`}>{line.name}:</b>
-                {line.text}
-              </p>
-            {:else}
-              <p class="muted">A quiet channel. Say hello.</p>
-            {/each}
-          </div>
-          <form onsubmit={sendChat}>
-            <input bind:value={chatDraft} maxlength="240" placeholder="Transmit a message…" />
-            <button aria-label="Send message">↗</button>
-          </form>
-        </div>
-
-        <div class="launch-card">
-          <p class="eyebrow">{isHost ? 'HOST CONTROLS' : 'AWAITING HOST'}</p>
-          <p>
-            {isHost
-              ? 'Gather at least four crewmates before launch.'
-              : 'The host will launch when everyone is ready.'}
-          </p>
-          <button class="primary" disabled={!isHost || players.length < 4} onclick={startGame}>
-            {isHost ? (players.length < 4 ? 'NEED 4 CREW' : 'START MATCH') : 'STANDING BY'}
-            <span>↗</span>
-          </button>
-          {#if !isHost}
-            <button
-              class="text-button"
-              class:active-ready={myLobbyPlayer?.ready}
-              onclick={toggleReady}
-            >
-              {myLobbyPlayer?.ready ? 'READY ✓ (CLICK TO UNREADY)' : 'MARK READY'}
-            </button>
-          {/if}
-        </div>
-      </div>
-
-      <p class="status">● {status}</p>
-    </section>
+    <LobbyScreen
+      {code}
+      {demoMode}
+      {isHost}
+      {me}
+      {players}
+      bind:gameSettings
+      bind:privateRoom
+      bind:demoRoleChoice
+      {chat}
+      bind:chatDraft
+      {status}
+      {isFullscreen}
+      onCopyInvite={copyInvite}
+      onChooseColor={chooseColor}
+      onSync={sync}
+      onKick={(target) => sendAction('kick', { target })}
+      onStartGame={startGame}
+      onToggleReady={toggleReady}
+      onSendChat={sendChat}
+      onOpenSettings={() => (settingsOpen = true)}
+      onToggleFullscreen={toggleFullscreen}
+      onExit={exitRoom}
+    />
   {/if}
+
   {#if settingsOpen}
     <SettingsModal
       {prefs}
@@ -1761,6 +1547,6 @@
   {/if}
 
   <footer>
-    <span>SP / 01</span><span>THE SKELD · 14-ROOM STARSHIP</span><span>BUILD {CLIENT_VERSION}</span>
+    <span>THE SKELD</span><span>14-ROOM STARSHIP · WEBRTC P2P</span><span>BUILD {CLIENT_VERSION}</span>
   </footer>
 </main>

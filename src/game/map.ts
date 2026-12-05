@@ -34,6 +34,12 @@ export interface ThrusterPoint {
   y: number;
   h: number;
 }
+export interface SecurityCameraPoint {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+}
 export interface GameMap {
   id: string;
   name: string;
@@ -42,9 +48,12 @@ export interface GameMap {
   height: number;
   emergencyButton: StationPoint;
   powerSwitch: StationPoint;
+  securityTerminal?: StationPoint;
+  adminTable?: StationPoint;
   cafeteriaSpawns: Vec2[];
   hullPolygon?: Vec2[];
   thrusters?: ThrusterPoint[];
+  cameras?: SecurityCameraPoint[];
   rooms: MapRoom[];
   walkable: Rect[];
   walls: Rect[];

@@ -22,6 +22,7 @@ export interface WorldSnapshot {
   visionScale: number;
   speed: number;
   input: Vec2;
+  localInput?: Vec2;
   phase: string;
   assignedTasks: string[];
   completedTasks: string[];
@@ -30,6 +31,7 @@ export interface WorldSnapshot {
   isImpostor: boolean;
   ventId?: string | null;
   ventTimeLeftMs?: number;
+  camsActive?: boolean;
   inputDisabled?: boolean;
   joystickActive?: boolean;
   theme?: ThemeDefinition;
@@ -44,6 +46,9 @@ interface ActorNode {
   label: Text;
   walkPhase: number;
   lastPos: Vec2;
+  lastDrawKey: string;
+  lastLabelText: string;
+  lastLabelFill: string;
 }
 
 function darkenHex(hex: string, factor = 0.72): number {
@@ -94,10 +99,34 @@ export class PixiWorld {
   private keys = new Set<string>();
   private lastInput = 0;
   private lastStopSync = 0;
+  private lastSentX = 0;
+  private lastSentY = 0;
   private moving = false;
   private animTime = 0;
   private activeThemeId = 'aegis-orbital';
   private wallCorners: Vec2[] = [];
+  private localTrail: Vec2[] = [];
+  private lastMachineDrawAt = -1;
+  private lastOverlayDrawAt = -1;
+  private lastOverlayKey = '';
+  private lastBodiesKey = '';
+  private lastDarknessKey = '';
+  private lastMaskAlive: boolean | null = null;
+  private lastMaskX = NaN;
+  private lastMaskY = NaN;
+  private lastMaskRadius = NaN;
+  private readonly remoteTrack = new Map<
+    string,
+    {
+      targetX: number;
+      targetY: number;
+      lastSnapX: number;
+      lastSnapY: number;
+      vx: number;
+      vy: number;
+      at: number;
+    }
+  >();
 
   private static readonly MOVE_KEYS = new Set([
     'w',
@@ -138,8 +167,10 @@ export class PixiWorld {
 
   private clearKeys(): void {
     if (this.keys.size > 0) this.keys.clear();
-    if (this.moving) {
+    if (this.moving || this.lastSentX !== 0 || this.lastSentY !== 0) {
       this.moving = false;
+      this.lastSentX = 0;
+      this.lastSentY = 0;
       this.onMove(0, 0);
     }
   }
@@ -150,11 +181,12 @@ export class PixiWorld {
       background: '#070b10',
       antialias: true,
       resizeTo: this.target,
-      resolution: Math.min(devicePixelRatio, 2),
+      resolution: Math.min(devicePixelRatio || 1, 1.5),
       autoDensity: true,
     });
     this.target.appendChild(this.app.canvas);
     this.app.stage.addChild(this.world);
+    this.actors.sortableChildren = true;
     this.world.addChild(
       this.floor,
       this.propsLayer,
@@ -200,6 +232,8 @@ export class PixiWorld {
     window.removeEventListener('contextmenu', this.onBlur);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.actorNodes.clear();
+    this.remoteTrack.clear();
+    this.localTrail = [];
     this.app.destroy(true, { children: true });
     this.target.replaceChildren();
     this.mounted = false;
@@ -215,6 +249,12 @@ export class PixiWorld {
     this.propsLayer.clear();
     this.labelsLayer.removeChildren().forEach((child) => child.destroy());
     this.wallCorners = this.computeWallCorners(tile);
+    this.lastMachineDrawAt = -1;
+    this.lastOverlayDrawAt = -1;
+    this.lastOverlayKey = '';
+    this.lastBodiesKey = '';
+    this.lastDarknessKey = '';
+    this.lastMaskAlive = null;
 
     // 1. Deep space backdrop with parallax star clusters
     this.floor.rect(-320, -240, width + 640, height + 480).fill({ color: theme.spaceBg });
@@ -226,50 +266,122 @@ export class PixiWorld {
       this.floor.circle(sx, sy, sr).fill({ color: starCol, alpha: i % 4 === 0 ? 0.6 : 0.25 });
     }
 
-    // 2. Spaceship-shaped outer hull polygon & engine nacelles
+    // 2. Sculpted Skeld spaceship hull, wing nacelles, nose viewport & armor plating
     if (STATION_MAP.hullPolygon && STATION_MAP.hullPolygon.length >= 3) {
       const pts = STATION_MAP.hullPolygon.flatMap((pt) => [pt.x * tile, pt.y * tile]);
-      // Thick outer space shadow & ink outline
+      // Deep space drop shadow & thick outer hull silhouette
       this.floor
         .poly(pts)
-        .fill({ color: '#090e13' })
-        .stroke({ color: '#05080b', width: 16, join: 'round' });
-      // Armored Skeld fuselage plate
+        .fill({ color: '#070b0f' })
+        .stroke({ color: '#030608', width: 20, join: 'round' });
+      // Main armored Skeld fuselage plate
       this.floor
         .poly(pts)
         .fill({ color: theme.hullColor })
-        .stroke({ color: '#0b1015', width: 6, join: 'round' });
-      // Inner metallic hull seam trim
-      this.floor.poly(pts).stroke({ color: theme.wallTrim, width: 2, alpha: 0.45, join: 'round' });
+        .stroke({ color: '#0b1015', width: 7, join: 'round' });
+      // Metallic chamfered rim highlight
+      this.floor.poly(pts).stroke({ color: theme.wallTrim, width: 2.2, alpha: 0.52, join: 'round' });
 
-      // Decorative fuselage armor seams across wings & nose
+      // Wing & fuselage structural armor seams
+      const seamColor = '#0b1015';
       this.floor
-        .moveTo(17 * tile, 5.8 * tile)
-        .lineTo(17 * tile, 40.2 * tile)
-        .stroke({ color: '#0b1015', width: 2, alpha: 0.35 });
+        .moveTo(17.8 * tile, 5.2 * tile)
+        .lineTo(17.8 * tile, 40.5 * tile)
+        .stroke({ color: seamColor, width: 2.2, alpha: 0.42 });
       this.floor
-        .moveTo(52 * tile, 5.8 * tile)
-        .lineTo(52 * tile, 38.2 * tile)
-        .stroke({ color: '#0b1015', width: 2, alpha: 0.35 });
+        .moveTo(28.4 * tile, 5.2 * tile)
+        .lineTo(28.4 * tile, 40.5 * tile)
+        .stroke({ color: seamColor, width: 1.8, alpha: 0.26 });
       this.floor
-        .moveTo(62.5 * tile, 3 * tile)
-        .lineTo(62.5 * tile, 38 * tile)
-        .stroke({ color: '#0b1015', width: 2, alpha: 0.3 });
+        .moveTo(43.6 * tile, 5.2 * tile)
+        .lineTo(43.6 * tile, 40.5 * tile)
+        .stroke({ color: seamColor, width: 1.8, alpha: 0.26 });
+      this.floor
+        .moveTo(51.4 * tile, 5.2 * tile)
+        .lineTo(52.8 * tile, 38.4 * tile)
+        .stroke({ color: seamColor, width: 2.2, alpha: 0.42 });
+      this.floor
+        .moveTo(62.4 * tile, 2.5 * tile)
+        .lineTo(62.4 * tile, 38.3 * tile)
+        .stroke({ color: seamColor, width: 2, alpha: 0.34 });
+      // Diagonal wing fairing ribs on engine cowlings & bow
+      this.floor
+        .moveTo(4.2 * tile, 14.3 * tile)
+        .lineTo(17.8 * tile, 14.3 * tile)
+        .moveTo(4.2 * tile, 28.7 * tile)
+        .lineTo(17.8 * tile, 28.7 * tile)
+        .stroke({ color: theme.wallTrim, width: 1.5, alpha: 0.24 });
+
+      // Exterior bow cockpit panoramic canopy glass & nose cannon cowlings
+      this.floor
+        .poly([
+          67.2 * tile,
+          17.0 * tile,
+          69.1 * tile,
+          17.6 * tile,
+          69.1 * tile,
+          22.4 * tile,
+          67.2 * tile,
+          23.0 * tile,
+        ])
+        .fill({ color: '#1b3d54' })
+        .stroke({ color: '#7dd3fc', width: 2, alpha: 0.72, join: 'round' });
+      // Weapons exterior twin laser barrels protruding from nose shoulder
+      for (const barrelOff of [5.8, 7.6]) {
+        const bx = (62.8 + (barrelOff - 5.8) * 1.1) * tile;
+        const by = barrelOff * tile;
+        this.floor
+          .roundRect(bx, by, 26, 8, 3)
+          .fill({ color: '#42525e' })
+          .stroke({ color: '#090d11', width: 2 });
+        this.floor.circle(bx + 25, by + 4, 2.8).fill({ color: '#f87171', alpha: 0.85 });
+      }
+
+      // Navigation running beacons (port red on top wing/comms, starboard green on bottom/bow)
+      for (const beacon of [
+        { x: 6.2, y: 2.4, color: '#ef4444' },
+        { x: 30.1, y: 2.2, color: '#ef4444' },
+        { x: 62.3, y: 2.5, color: '#22c55e' },
+        { x: 62.3, y: 38.3, color: '#ef4444' },
+        { x: 6.2, y: 40.4, color: '#22c55e' },
+        { x: 52.0, y: 45.0, color: '#22c55e' },
+      ]) {
+        this.floor
+          .circle(beacon.x * tile, beacon.y * tile, 4.2)
+          .fill({ color: beacon.color, alpha: 0.85 })
+          .stroke({ color: '#070b0f', width: 1.5 });
+      }
     }
 
-    // Rear thruster housings mounted on outer stern
+    // Sculpted rear thruster nacelles & nozzle bells mounted on outer stern
     for (const thr of STATION_MAP.thrusters ?? []) {
       const tx = thr.x * tile;
       const ty = thr.y * tile;
       const th = thr.h * tile;
+      // Inner cowling shoulder
       this.floor
-        .roundRect(tx - 34, ty - th / 2, 38, th, 6)
+        .roundRect(tx - 24, ty - th / 2 - 4, 28, th + 8, 7)
+        .fill({ color: '#27313b' })
+        .stroke({ color: '#090d11', width: 3.5 });
+      // Flared thruster exhaust bell
+      this.floor
+        .poly([
+          tx - 20,
+          ty - th * 0.42,
+          tx - 44,
+          ty - th * 0.54,
+          tx - 44,
+          ty + th * 0.54,
+          tx - 20,
+          ty + th * 0.42,
+        ])
         .fill({ color: '#1b232b' })
-        .stroke({ color: '#090d11', width: 4 });
+        .stroke({ color: '#090d11', width: 3.5, join: 'round' });
+      // Heat-sink collar ribs
       this.floor
-        .roundRect(tx - 28, ty - th / 2 + 6, 16, th - 12, 3)
-        .fill({ color: '#394652' })
-        .stroke({ color: theme.wallTrim, width: 1.5, alpha: 0.55 });
+        .roundRect(tx - 28, ty - th * 0.36, 12, th * 0.72, 3)
+        .fill({ color: '#475569' })
+        .stroke({ color: theme.wallTrim, width: 1.5, alpha: 0.6 });
     }
 
     // 3. Bright Skeld-style steel deck plating across rooms & corridors
@@ -286,7 +398,7 @@ export class PixiWorld {
       }
     }
 
-    // 4. Per-room Skeld floor textures & room labels
+    // 4. Per-room Skeld floor textures, markings & room labels
     for (const room of STATION_MAP.rooms) {
       const rx = room.x * tile;
       const ry = room.y * tile;
@@ -294,28 +406,66 @@ export class PixiWorld {
       const rh = room.h * tile;
       const style = room.floorStyle ?? 'metal';
 
-      if (style === 'medbay') {
-        this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#4f868f', alpha: 0.34 });
-      } else if (style === 'cargo') {
-        this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#8f7254', alpha: 0.24 });
-      } else if (style === 'admin') {
-        this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#587857', alpha: 0.22 });
+      if (room.id === 'medbay') {
+        this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#4a8a92', alpha: 0.38 });
+        // Clinical floor cross & sterile border
+        this.floor
+          .rect(rx + rw / 2 - 14, ry + rh / 2 - 36, 28, 72)
+          .fill({ color: '#bae6fd', alpha: 0.14 });
+        this.floor
+          .rect(rx + rw / 2 - 36, ry + rh / 2 - 14, 72, 28)
+          .fill({ color: '#bae6fd', alpha: 0.14 });
+      } else if (room.id === 'o2') {
+        this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#3b8274', alpha: 0.32 });
+      } else if (room.id === 'storage') {
+        this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#7d634a', alpha: 0.28 });
+        // Cargo loading lane markings
+        this.floor
+          .roundRect(rx + 24, ry + 24, rw - 48, rh - 48, 8)
+          .stroke({ color: '#eab308', width: 2, alpha: 0.24 });
+      } else if (room.id === 'admin') {
+        this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#4f7352', alpha: 0.3 });
+        this.floor
+          .roundRect(rx + 14, ry + 14, rw - 28, rh - 28, 6)
+          .stroke({ color: '#a3e635', width: 1.5, alpha: 0.26 });
+      } else if (room.id === 'communications') {
+        this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#584c6e', alpha: 0.28 });
       } else if (style === 'hazard') {
-        this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#3b444d', alpha: 0.28 });
-        // Subtle hazard striping along machine wall
+        this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#37414a', alpha: 0.32 });
+        // Hazard chevrons along top/machine bay edge
         for (let sx = rx + 10; sx < rx + rw - 16; sx += 18) {
           this.floor
             .moveTo(sx, ry + 6)
             .lineTo(sx + 8, ry + 14)
             .stroke({ color: '#eab308', width: 3, alpha: 0.45 });
         }
-      } else if (style === 'cafeteria') {
-        this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#8ea1b0', alpha: 0.16 });
+        if (room.id === 'electrical') {
+          this.floor
+            .rect(rx + 18, ry + 18, rw - 36, rh - 36)
+            .fill({ color: '#1b2228', alpha: 0.36 });
+        }
+      } else if (room.id === 'cafeteria') {
+        this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#8ea1b0', alpha: 0.2 });
+        // Recessed octagonal floor ring around emergency table
+        this.floor
+          .circle(rx + rw / 2, ry + rh / 2, 74)
+          .fill({ color: '#6b7d8c', alpha: 0.22 })
+          .stroke({ color: '#cbd5e1', width: 2, alpha: 0.25 });
+      } else if (room.id === 'shields') {
+        this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#394c70', alpha: 0.26 });
+      } else if (room.id === 'navigation') {
+        this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#2b3e52', alpha: 0.3 });
+        // Center aisle guide leading to cockpit prow
+        this.floor
+          .rect(rx + 10, ry + rh / 2 - 14, rw - 24, 28)
+          .fill({ color: '#38bdf8', alpha: 0.1 });
+      } else {
+        this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#45515c', alpha: 0.2 });
       }
 
       this.floor
         .roundRect(rx + 4, ry + 4, rw - 8, rh - 8, 6)
-        .stroke({ color: room.accent ?? '#98aebf', width: 1.5, alpha: 0.28 });
+        .stroke({ color: room.accent ?? '#98aebf', width: 1.5, alpha: 0.3 });
 
       const label = new Text({
         text: room.name.toUpperCase(),
@@ -397,108 +547,336 @@ export class PixiWorld {
   private drawRoomProps(tile: number): void {
     const p = this.propsLayer;
 
-    // Cafeteria Octagonal Table & Red Emergency Button Dome
+    // 1. CAFETERIA: Central Emergency Table, Side Dining Tables, Vending/Trash Chute, Wall Wires Box
     const btnX = STATION_MAP.emergencyButton.x * tile;
     const btnY = STATION_MAP.emergencyButton.y * tile;
-    // Drop shadow
-    p.ellipse(btnX, btnY + 6, 56, 48).fill({ color: '#000000', alpha: 0.25 });
-    // Cushioned bench pads around table
+    p.ellipse(btnX, btnY + 7, 58, 50).fill({ color: '#000000', alpha: 0.28 });
     for (let i = 0; i < 6; i += 1) {
       const ang = (i / 6) * Math.PI * 2 + Math.PI / 6;
       p.circle(btnX + Math.cos(ang) * 58, btnY + Math.sin(ang) * 54, 10)
         .fill({ color: '#394c57' })
         .stroke({ color: '#0b1014', width: 2 });
     }
-    p.circle(btnX, btnY, 48).fill({ color: '#8f9ea8' }).stroke({ color: '#0b1014', width: 3 });
-    p.circle(btnX, btnY, 42).stroke({ color: '#c4d2dc', width: 2, alpha: 0.65 });
+    p.circle(btnX, btnY, 49).fill({ color: '#94a3b8' }).stroke({ color: '#0b1014', width: 3 });
+    p.circle(btnX, btnY, 42).stroke({ color: '#cbd5e1', width: 2, alpha: 0.7 });
     p.roundRect(btnX - 18, btnY - 18, 36, 36, 8)
-      .fill({ color: '#273138' })
+      .fill({ color: '#1e293b' })
       .stroke({ color: '#0b1014', width: 2 });
     p.circle(btnX, btnY, 12).fill({ color: '#e63946' }).stroke({ color: '#ffd6d9', width: 2 });
 
-    // MedBay Beds & Scan Console Base
+    // Three circular Skeld dining tables in Cafeteria corners
+    for (const table of [
+      { x: 31.6, y: 12.9 },
+      { x: 39.8, y: 5.9 },
+      { x: 31.6, y: 6.9 },
+    ]) {
+      const tx = table.x * tile;
+      const ty = table.y * tile;
+      for (let s = 0; s < 4; s += 1) {
+        const ang = (s * Math.PI) / 2 + Math.PI / 4;
+        p.circle(tx + Math.cos(ang) * 24, ty + Math.sin(ang) * 24, 6.5)
+          .fill({ color: '#475569' })
+          .stroke({ color: '#0b1014', width: 1.6 });
+      }
+      p.circle(tx, ty, 19).fill({ color: '#9fb0bd' }).stroke({ color: '#0b1014', width: 2.4 });
+      p.roundRect(tx - 9, ty - 6, 8, 6, 1.5).fill({ color: '#cbd5e1' });
+      p.circle(tx + 5, ty + 4, 3.5).fill({ color: '#f97316' });
+    }
+    // Cafeteria north wall Trash Chute & Beverage Dispenser
+    p.roundRect(35.2 * tile, 4.15 * tile, 42, 18, 4)
+      .fill({ color: '#475569' })
+      .stroke({ color: '#0b1014', width: 2 });
+    p.roundRect(37.2 * tile, 4.15 * tile, 44, 18, 4)
+      .fill({ color: '#273847' })
+      .stroke({ color: '#0b1014', width: 2 });
+    p.rect(37.4 * tile, 4.35 * tile, 12, 10).fill({ color: '#38bdf8', alpha: 0.7 });
+    p.rect(38.0 * tile, 4.35 * tile, 12, 10).fill({ color: '#f43f5e', alpha: 0.7 });
+    // Cafeteria wiring wall panel
+    p.roundRect(32.5 * tile - 14, 5.5 * tile - 12, 28, 24, 5)
+      .fill({ color: '#334155' })
+      .stroke({ color: '#0b1014', width: 2 });
+
+    // 2. MEDBAY: 3 Hospital Sick-Beds, Sample Analyzer Rack & Bio-Scanner Pad
     const med = STATION_MAP.rooms.find((r) => r.id === 'medbay');
     if (med) {
-      for (let i = 0; i < 2; i += 1) {
-        const bx = (med.x + 1 + i * 2.2) * tile;
-        const by = (med.y + 1.4) * tile;
-        p.roundRect(bx, by, 44, 24, 5)
-          .fill({ color: '#dbe7ec' })
+      for (let i = 0; i < 3; i += 1) {
+        const bx = (med.x + 0.65 + i * 1.65) * tile;
+        const by = (med.y + 0.9) * tile;
+        p.roundRect(bx, by, 38, 22, 5)
+          .fill({ color: '#e2edf2' })
           .stroke({ color: '#0b1014', width: 2 });
-        p.roundRect(bx + 3, by + 3, 12, 18, 3).fill({ color: '#9fc1cc' });
+        p.roundRect(bx + 3, by + 3, 11, 16, 3).fill({ color: '#7dd3fc', alpha: 0.75 });
+        p.roundRect(bx + 28, by - 8, 10, 8, 2)
+          .fill({ color: '#1e293b' })
+          .stroke({ color: '#0b1014', width: 1.5 });
       }
-      const mx = (med.x + med.w / 2) * tile;
-      const my = (med.y + med.h / 2 + 0.6) * tile;
-      p.roundRect(mx - 30, my - 20, 60, 40, 8)
-        .fill({ color: '#22363d' })
+      // Sample Analyzer cabinet on east wall
+      const sax = (med.x + med.w - 0.85) * tile;
+      const say = (med.y + 4.3) * tile;
+      p.roundRect(sax - 14, say - 22, 26, 44, 5)
+        .fill({ color: '#29434d' })
+        .stroke({ color: '#0b1014', width: 2.2 });
+      for (let v = 0; v < 4; v += 1) {
+        p.circle(sax - 3, say - 12 + v * 8, 3).fill({
+          color: ['#ef4444', '#38bdf8', '#22c55e', '#facc15'][v]!,
+        });
+      }
+      // MedBay Bio-Scanner octagonal base at (25, 15.5)
+      const mx = 25 * tile;
+      const my = 15.5 * tile;
+      p.roundRect(mx - 30, my - 24, 60, 48, 10)
+        .fill({ color: '#1e323b' })
         .stroke({ color: '#0b1014', width: 2.5 });
+      p.roundRect(mx - 22, my - 16, 44, 32, 6)
+        .fill({ color: '#0f2229' })
+        .stroke({ color: '#2dd4bf', width: 1.8 });
     }
 
-    // Reactor Left Containment Wall Base
-    const reactor = STATION_MAP.rooms.find((r) => r.id === 'reactor');
-    if (reactor) {
-      const rx = (reactor.x + 1.6) * tile;
-      const ry = (reactor.y + reactor.h / 2) * tile;
-      p.roundRect(rx - 28, ry - 86, 56, 172, 12)
-        .fill({ color: '#252f38' })
-        .stroke({ color: '#0b1014', width: 3 });
-    }
-
-    // Upper & Lower Engine Machine Bases
+    // 3. UPPER ENGINE & 6. LOWER ENGINE: Heavy Turbine Core, Fuel Pipes & Alignment Terminal
     for (const id of ['upper-engine', 'lower-engine']) {
       const eng = STATION_MAP.rooms.find((r) => r.id === id);
       if (eng) {
-        const ex = (eng.x + 2.5) * tile;
+        const ex = (eng.x + 2.3) * tile;
         const ey = (eng.y + eng.h / 2) * tile;
-        p.roundRect(ex - 42, ey - 56, 84, 112, 14)
-          .fill({ color: '#2d3741' })
+        // Cooling fuel pipes extending right into bay
+        p.roundRect(ex + 28, ey - 22, 46, 12, 4)
+          .fill({ color: '#64748b' })
+          .stroke({ color: '#0b1014', width: 2 });
+        p.roundRect(ex + 28, ey + 10, 46, 12, 4)
+          .fill({ color: '#64748b' })
+          .stroke({ color: '#0b1014', width: 2 });
+        // Main heavy engine block
+        p.roundRect(ex - 44, ey - 58, 88, 116, 14)
+          .fill({ color: '#2b3640' })
           .stroke({ color: '#0b1014', width: 3 });
         p.roundRect(ex - 34, ey - 48, 68, 96, 10)
-          .fill({ color: '#1b232b' })
-          .stroke({ color: '#586875', width: 1.5 });
+          .fill({ color: '#182028' })
+          .stroke({ color: '#f59e0b', width: 1.8, alpha: 0.7 });
+        // Auxiliary fuel drums
+        const drumY = id === 'upper-engine' ? (eng.y + 7.2) * tile : (eng.y + 1.4) * tile;
+        p.circle((eng.x + 7.3) * tile, drumY, 12)
+          .fill({ color: '#b45309' })
+          .stroke({ color: '#0b1014', width: 2 });
+        p.circle((eng.x + 8.1) * tile, drumY + 6, 10)
+          .fill({ color: '#d97706' })
+          .stroke({ color: '#0b1014', width: 2 });
+      }
+    }
+    // Engine alignment console housings
+    for (const pos of [
+      { x: 10.5, y: 6.5 },
+      { x: 10.5, y: 36.5 },
+    ]) {
+      p.roundRect(pos.x * tile - 16, pos.y * tile - 12, 32, 24, 5)
+        .fill({ color: '#334155' })
+        .stroke({ color: '#0b1014', width: 2 });
+    }
+
+    // 4. REACTOR: Twin Containment Wall, Floor Conduits & Simon Says Manifold Console
+    const reactor = STATION_MAP.rooms.find((r) => r.id === 'reactor');
+    if (reactor) {
+      const rx = (reactor.x + 1.55) * tile;
+      const ry = (reactor.y + reactor.h / 2) * tile;
+      p.roundRect(rx - 30, ry - 92, 60, 184, 12)
+        .fill({ color: '#232e38' })
+        .stroke({ color: '#0b1014', width: 3 });
+      // Floor power conduits from reactor wall to keypad pedestal at (4.8, 21.5)
+      p.rect(rx + 28, ry - 10, 74, 20)
+        .fill({ color: '#1e293b' })
+        .stroke({ color: '#38bdf8', width: 1.5, alpha: 0.5 });
+      const kx = 4.8 * tile;
+      const ky = 21.5 * tile;
+      p.roundRect(kx - 18, ky - 22, 36, 44, 7)
+        .fill({ color: '#334155' })
+        .stroke({ color: '#0b1014', width: 2.5 });
+    }
+
+    // 5. SECURITY: Surveillance Desk, 4-Monitor Console Bank, Swivel Chair & Server Rack
+    const sec = STATION_MAP.rooms.find((r) => r.id === 'security');
+    if (sec) {
+      const deskX = (sec.x + 1.3) * tile;
+      const deskY = (sec.y + 0.9) * tile;
+      p.roundRect(deskX, deskY, 122, 32, 6)
+        .fill({ color: '#2b3742' })
+        .stroke({ color: '#0b1014', width: 2.4 });
+      // Operator swivel chair
+      p.circle(deskX + 62, deskY + 46, 13)
+        .fill({ color: '#475569' })
+        .stroke({ color: '#0b1014', width: 2 });
+      // Server rack tower on west wall
+      p.roundRect((sec.x + 0.45) * tile, (sec.y + 3.4) * tile, 28, 72, 5)
+        .fill({ color: '#1e293b' })
+        .stroke({ color: '#0b1014', width: 2.2 });
+    }
+
+    // 7. ELECTRICAL: High-Voltage Conduit Runs, Breaker Switch Panel, Distributor & Wire Box
+    const elec = STATION_MAP.rooms.find((r) => r.id === 'electrical');
+    if (elec) {
+      const ex = elec.x * tile;
+      const ey = elec.y * tile;
+      // Overhead/wall copper & cyan power cables across top bulkhead
+      p.rect(ex + 22, ey + 10, elec.w * tile - 44, 14)
+        .fill({ color: '#293540' })
+        .stroke({ color: '#0b1014', width: 2 });
+      p.moveTo(ex + 26, ey + 15)
+        .lineTo(ex + elec.w * tile - 26, ey + 15)
+        .stroke({ color: '#ef4444', width: 2.5 });
+      p.moveTo(ex + 26, ey + 20)
+        .lineTo(ex + elec.w * tile - 26, ey + 20)
+        .stroke({ color: '#38bdf8', width: 2.5 });
+      // Wire cabinet at (24.5, 27.5)
+      p.roundRect(24.5 * tile - 18, 27.5 * tile - 14, 36, 28, 5)
+        .fill({ color: '#334155' })
+        .stroke({ color: '#0b1014', width: 2.2 });
+      // Calibrate Distributor console center-north
+      p.roundRect(26.0 * tile - 16, 26.7 * tile - 12, 32, 24, 5)
+        .fill({ color: '#1f2d38' })
+        .stroke({ color: '#0b1014', width: 2 });
+      // Breaker Switch Rack at (27.5, 27.5)
+      p.roundRect(27.5 * tile - 20, 27.5 * tile - 15, 40, 30, 5)
+        .fill({ color: '#27313a' })
+        .stroke({ color: '#0b1014', width: 2.4 });
+    }
+
+    // 8. STORAGE: Wooden Cargo Crates, Metal Pallets, Fuel Cans, Trash Chute & Inspection Table
+    const storage = STATION_MAP.rooms.find((r) => r.id === 'storage');
+    if (storage) {
+      const sx = storage.x * tile;
+      const sy = storage.y * tile;
+      // Stacked wooden crates in upper-left cargo corner
+      for (const crate of [
+        { dx: 1.0, dy: 1.4, w: 40, h: 40, col: '#946b47' },
+        { dx: 2.5, dy: 1.5, w: 34, h: 34, col: '#7c5838' },
+        { dx: 7.4, dy: 1.4, w: 42, h: 38, col: '#64748b' },
+      ]) {
+        const cx = sx + crate.dx * tile;
+        const cy = sy + crate.dy * tile;
+        p.roundRect(cx, cy, crate.w, crate.h, 4)
+          .fill({ color: crate.col })
+          .stroke({ color: '#0b1014', width: 2.4 });
+        p.moveTo(cx + 4, cy + 4)
+          .lineTo(cx + crate.w - 4, cy + crate.h - 4)
+          .moveTo(cx + crate.w - 4, cy + 4)
+          .lineTo(cx + 4, cy + crate.h - 4)
+          .stroke({ color: '#0b1014', width: 1.6, alpha: 0.45 });
+      }
+      // Red Skeld gasoline drums in SW corner
+      for (const drum of [
+        { dx: 1.5, dy: 7.6 },
+        { dx: 2.3, dy: 8.1 },
+        { dx: 1.4, dy: 8.6 },
+      ]) {
+        p.circle(sx + drum.dx * tile, sy + drum.dy * tile, 12)
+          .fill({ color: '#dc2626' })
+          .stroke({ color: '#0b1014', width: 2 });
+        p.circle(sx + drum.dx * tile, sy + drum.dy * tile, 4).fill({ color: '#7f1d1d' });
+      }
+      // Cargo inspection pedestal at (36, 36.5)
+      p.roundRect(36 * tile - 22, 36.5 * tile - 14, 44, 28, 6)
+        .fill({ color: '#475569' })
+        .stroke({ color: '#0b1014', width: 2.2 });
+      // Storage Trash Chute grate on SE corner
+      p.roundRect(sx + 8.0 * tile, sy + 8.0 * tile, 44, 26, 4)
+        .fill({ color: '#334155' })
+        .stroke({ color: '#eab308', width: 2 });
+    }
+
+    // 9. ADMIN: Holographic Map Table, Card Swipe Booth & File Cabinets
+    const admin = STATION_MAP.rooms.find((r) => r.id === 'admin');
+    if (admin) {
+      const ax = (admin.x + 3.2) * tile;
+      const ay = (admin.y + 3.5) * tile;
+      p.ellipse(ax, ay + 5, 44, 28).fill({ color: '#000000', alpha: 0.25 });
+      p.roundRect(ax - 40, ay - 24, 80, 48, 8)
+        .fill({ color: '#273830' })
+        .stroke({ color: '#0b1014', width: 2.5 });
+      // File cabinets against north wall
+      p.roundRect((admin.x + 0.8) * tile, (admin.y + 0.6) * tile, 48, 18, 3)
+        .fill({ color: '#64748b' })
+        .stroke({ color: '#0b1014', width: 2 });
+      // Card Swipe station at (44.5, 21.5)
+      p.roundRect(44.5 * tile - 16, 21.5 * tile - 12, 32, 24, 4)
+        .fill({ color: '#334155' })
+        .stroke({ color: '#0b1014', width: 2 });
+    }
+
+    // 10. WEAPONS: Swivel Gunner Chair, Asteroid Radar Console & Ammo Cells
+    const weapons = STATION_MAP.rooms.find((r) => r.id === 'weapons');
+    if (weapons) {
+      const wx = 57.5 * tile;
+      const wy = 8 * tile;
+      p.circle(wx, wy, 28).fill({ color: '#1b272c' }).stroke({ color: '#0b1014', width: 2.6 });
+      p.circle(wx, wy, 12).fill({ color: '#475569' }).stroke({ color: '#0b1014', width: 2 });
+      // Laser conduit feed to nose cannons
+      p.rect(wx + 24, wy - 8, 66, 16)
+        .fill({ color: '#334155' })
+        .stroke({ color: '#0b1014', width: 2 });
+      // Capacitor ammo cells along SW corner
+      p.roundRect((weapons.x + 0.8) * tile, (weapons.y + 5.6) * tile, 34, 46, 5)
+        .fill({ color: '#3b4252' })
+        .stroke({ color: '#0b1014', width: 2.2 });
+    }
+
+    // 11. O2: Twin Scrubber Base, Air Duct Turbine & Leaf Chute Console
+    const o2 = STATION_MAP.rooms.find((r) => r.id === 'o2');
+    if (o2) {
+      const ox = (o2.x + 1.55) * tile;
+      const oy = (o2.y + 1.5) * tile;
+      p.roundRect(ox - 16, oy - 18, 64, 36, 8)
+        .fill({ color: '#1b352f' })
+        .stroke({ color: '#0b1014', width: 2.2 });
+      // Leaf filter chute console at (51, 17.5)
+      p.roundRect(51 * tile - 15, 17.5 * tile - 11, 30, 22, 4)
+        .fill({ color: '#334155' })
+        .stroke({ color: '#0b1014', width: 2 });
+      // Fan duct casing
+      p.circle((o2.x + 4.1) * tile, (o2.y + 1.3) * tile, 16)
+        .fill({ color: '#27363b' })
+        .stroke({ color: '#0b1014', width: 2 });
+    }
+
+    // 12. NAVIGATION: Cockpit Windshield Console, Pilot Seats & Star-Chart Helm
+    const nav = STATION_MAP.rooms.find((r) => r.id === 'navigation');
+    if (nav) {
+      const nx = (nav.x + nav.w - 1.15) * tile;
+      const ny = (nav.y + nav.h / 2) * tile;
+      p.roundRect(nx - 24, ny - 80, 32, 160, 10)
+        .fill({ color: '#16242f' })
+        .stroke({ color: '#0b1014', width: 2.8 });
+      // Forward starfield viewport glass arc
+      p.roundRect(nx - 8, ny - 64, 14, 128, 6)
+        .fill({ color: '#0c273b' })
+        .stroke({ color: '#38bdf8', width: 1.6, alpha: 0.7 });
+      // Twin cockpit pilot seats
+      for (const sy of [-38, 38]) {
+        p.circle(nx - 42, ny + sy, 12)
+          .fill({ color: '#475569' })
+          .stroke({ color: '#0b1014', width: 2 });
       }
     }
 
-    // Storage Cargo Crates & Fuel Drums
-    const storage = STATION_MAP.rooms.find((r) => r.id === 'storage');
-    if (storage) {
-      const sx = (storage.x + 2.2) * tile;
-      const sy = (storage.y + 2.5) * tile;
-      p.roundRect(sx, sy, 42, 42, 5).fill({ color: '#8f6948' }).stroke({ color: '#0b1014', width: 2.5 });
-      p.moveTo(sx + 4, sy + 4).lineTo(sx + 38, sy + 38).stroke({ color: '#5e422a', width: 2 });
-      p.roundRect(sx + 54, sy + 16, 34, 34, 5)
-        .fill({ color: '#707d87' })
-        .stroke({ color: '#0b1014', width: 2.5 });
-      p.circle(sx + 160, sy + 72, 14).fill({ color: '#d9483b' }).stroke({ color: '#0b1014', width: 2 });
-      p.circle(sx + 190, sy + 64, 14).fill({ color: '#d9483b' }).stroke({ color: '#0b1014', width: 2 });
+    // 13. SHIELDS: Hexagonal Shield Generator Core & Capacitor Banks
+    const shields = STATION_MAP.rooms.find((r) => r.id === 'shields');
+    if (shields) {
+      const shx = (shields.x + 4.8) * tile;
+      const shy = (shields.y + 4.2) * tile;
+      p.circle(shx, shy, 30).fill({ color: '#1b2840' }).stroke({ color: '#0b1014', width: 2.6 });
+      p.roundRect((shields.x + 0.9) * tile, (shields.y + 5.6) * tile, 56, 30, 5)
+        .fill({ color: '#283652' })
+        .stroke({ color: '#0b1014', width: 2.2 });
     }
 
-    // Admin Map Desk Base
-    const admin = STATION_MAP.rooms.find((r) => r.id === 'admin');
-    if (admin) {
-      const ax = (admin.x + admin.w / 2) * tile;
-      const ay = (admin.y + admin.h / 2) * tile;
-      p.roundRect(ax - 38, ay - 22, 76, 44, 8)
-        .fill({ color: '#2a3731' })
-        .stroke({ color: '#0b1014', width: 2.5 });
-    }
-
-    // Weapons Gunner Chair & Radar Frame
-    const weapons = STATION_MAP.rooms.find((r) => r.id === 'weapons');
-    if (weapons) {
-      const wx = (weapons.x + weapons.w - 2.2) * tile;
-      const wy = (weapons.y + weapons.h / 2) * tile;
-      p.circle(wx, wy, 26).fill({ color: '#1b272c' }).stroke({ color: '#0b1014', width: 2.5 });
-    }
-
-    // Navigation Helm & Windshield Frame
-    const nav = STATION_MAP.rooms.find((r) => r.id === 'navigation');
-    if (nav) {
-      const nx = (nav.x + nav.w - 1.3) * tile;
-      const ny = (nav.y + nav.h / 2) * tile;
-      p.roundRect(nx - 20, ny - 64, 24, 128, 8)
-        .fill({ color: '#16242f' })
-        .stroke({ color: '#0b1014', width: 2.5 });
+    // 14. COMMUNICATIONS: Radio Telemetry Rack, Headset Desk & Dish Console
+    const comms = STATION_MAP.rooms.find((r) => r.id === 'communications');
+    if (comms) {
+      const cx = (comms.x + 1.2) * tile;
+      const cy = (comms.y + 0.85) * tile;
+      p.roundRect(cx, cy, 134, 28, 5)
+        .fill({ color: '#272436' })
+        .stroke({ color: '#0b1014', width: 2.2 });
+      p.circle((comms.x + 0.9) * tile, (comms.y + 3.6) * tile, 15)
+        .fill({ color: '#3b3352' })
+        .stroke({ color: '#0b1014', width: 2 });
     }
 
     // Vents (slatted stainless steel grates with dark rim)
@@ -512,6 +890,22 @@ export class PixiWorld {
       for (let s = -8; s <= 8; s += 4) {
         p.moveTo(vx + s, vy - 7).lineTo(vx + s, vy + 7).stroke({ color: '#7d8e9c', width: 2 });
       }
+    }
+
+    // Security Hallway CCTV Cameras mounted overlooking the 4 classic junctions
+    for (const cam of STATION_MAP.cameras ?? []) {
+      const cx = cam.x * tile;
+      const cy = cam.y * tile - 28;
+      // Wall mounting bracket
+      p.roundRect(cx - 5, cy - 10, 10, 12, 2)
+        .fill({ color: '#334155' })
+        .stroke({ color: '#0b1014', width: 1.8 });
+      // Camera barrel housing
+      p.roundRect(cx - 11, cy - 2, 22, 12, 3)
+        .fill({ color: '#cbd5e1' })
+        .stroke({ color: '#0b1014', width: 2 });
+      // Lens hood
+      p.circle(cx + 6, cy + 4, 4).fill({ color: '#0f172a' }).stroke({ color: '#475569', width: 1.2 });
     }
   }
 
@@ -527,27 +921,27 @@ export class PixiWorld {
     // 1. External Thruster Plasma Exhausts
     for (let i = 0; i < (STATION_MAP.thrusters?.length ?? 0); i += 1) {
       const thr = STATION_MAP.thrusters![i]!;
-      const tx = thr.x * tile - 34;
+      const tx = thr.x * tile - 44;
       const ty = thr.y * tile;
       const th = thr.h * tile;
       const flicker = reduced ? 1 : 0.84 + 0.16 * Math.sin(t * 22 + i * 1.9);
-      const flameLen = (i === 1 ? 42 : 66) * flicker;
-      a.poly([tx, ty - th * 0.36, tx - flameLen, ty, tx, ty + th * 0.36]).fill({
+      const flameLen = (i === 1 ? 48 : 74) * flicker;
+      a.poly([tx, ty - th * 0.44, tx - flameLen, ty, tx, ty + th * 0.44]).fill({
         color: '#38bdf8',
         alpha: 0.72,
       });
-      a.poly([tx, ty - th * 0.2, tx - flameLen * 0.65, ty, tx, ty + th * 0.2]).fill({
+      a.poly([tx, ty - th * 0.24, tx - flameLen * 0.65, ty, tx, ty + th * 0.24]).fill({
         color: '#e0f2fe',
-        alpha: 0.9,
+        alpha: 0.92,
       });
     }
 
     // 2. Reactor: Dual Pulsing Blue Manifold Cores & Rotating Energy Rings
     const reactor = STATION_MAP.rooms.find((r) => r.id === 'reactor');
     if (reactor) {
-      const rx = (reactor.x + 1.6) * tile;
+      const rx = (reactor.x + 1.55) * tile;
       const cy = (reactor.y + reactor.h / 2) * tile;
-      for (const dy of [-44, 44]) {
+      for (const dy of [-46, 46]) {
         a.circle(rx, cy + dy, 22).fill({ color: '#0f2738' }).stroke({ color: '#38bdf8', width: 2 });
         a.circle(rx, cy + dy, 12 + pulse * 4).fill({ color: '#38bdf8', alpha: 0.35 * pulse });
         a.circle(rx, cy + dy, 9).fill({ color: '#7dd3fc' });
@@ -558,8 +952,7 @@ export class PixiWorld {
           });
         }
       }
-      // Central plasma conduit spark beam
-      a.moveTo(rx, cy - 22).lineTo(rx + Math.sin(t * 14) * 3, cy).lineTo(rx, cy + 22).stroke({
+      a.moveTo(rx, cy - 24).lineTo(rx + Math.sin(t * 14) * 3, cy).lineTo(rx, cy + 24).stroke({
         color: '#7dd3fc',
         width: 3,
         alpha: 0.85,
@@ -570,7 +963,7 @@ export class PixiWorld {
     for (const id of ['upper-engine', 'lower-engine']) {
       const eng = STATION_MAP.rooms.find((r) => r.id === id);
       if (eng) {
-        const ex = (eng.x + 2.5) * tile;
+        const ex = (eng.x + 2.3) * tile;
         const ey = (eng.y + eng.h / 2) * tile;
         a.circle(ex, ey, 26).fill({ color: '#141d24' }).stroke({ color: '#f59e0b', width: 2 });
         for (let b = 0; b < 4; b += 1) {
@@ -580,100 +973,151 @@ export class PixiWorld {
             .stroke({ color: '#94a3b8', width: 4 });
         }
         a.circle(ex, ey, 9).fill({ color: '#fbbf24', alpha: 0.85 * pulse });
-        // Gauge LEDs
         a.rect(ex - 26, ey + 34, 52 * (0.5 + 0.45 * pulse), 5).fill({ color: '#38bdf8' });
       }
     }
 
-    // 4. MedBay: Sweeping Laser Scan Pad
+    // 4. MedBay: Sweeping Laser Scan Pad & Bedside Vital Sign Monitor Blips
     const med = STATION_MAP.rooms.find((r) => r.id === 'medbay');
     if (med) {
-      const mx = (med.x + med.w / 2) * tile;
-      const my = (med.y + med.h / 2 + 0.6) * tile;
-      const scanOffset = reduced ? 0 : Math.sin(t * 2.8) * 14;
-      a.circle(mx, my, 15).fill({ color: '#10b981', alpha: 0.25 * pulse });
-      a.moveTo(mx - 22, my + scanOffset)
-        .lineTo(mx + 22, my + scanOffset)
+      const mx = 25 * tile;
+      const my = 15.5 * tile;
+      const scanOffset = reduced ? 0 : Math.sin(t * 2.8) * 12;
+      a.circle(mx, my, 14).fill({ color: '#10b981', alpha: 0.25 * pulse });
+      a.moveTo(mx - 20, my + scanOffset)
+        .lineTo(mx + 20, my + scanOffset)
         .stroke({ color: '#34d399', width: 3, alpha: 0.9 });
+      for (let i = 0; i < 3; i += 1) {
+        const bx = (med.x + 0.65 + i * 1.65) * tile + 32;
+        const by = (med.y + 0.9) * tile - 4;
+        a.circle(bx, by, 2).fill({ color: pulse > 0.72 ? '#4ade80' : '#166534' });
+      }
     }
 
-    // 5. Weapons: Rotating Targeting Radar Sweep
+    // 5. Weapons: Rotating Targeting Radar Sweep & Moving Asteroid Blip
     const weapons = STATION_MAP.rooms.find((r) => r.id === 'weapons');
     if (weapons) {
-      const wx = (weapons.x + weapons.w - 2.2) * tile;
-      const wy = (weapons.y + weapons.h / 2) * tile;
-      a.circle(wx, wy, 20).stroke({ color: '#34d399', width: 1.5, alpha: 0.45 });
+      const wx = 57.5 * tile;
+      const wy = 8 * tile;
+      a.circle(wx, wy, 20).stroke({ color: '#34d399', width: 1.5, alpha: 0.5 });
       a.moveTo(wx, wy)
         .lineTo(wx + Math.cos(spin * 0.7) * 20, wy + Math.sin(spin * 0.7) * 20)
         .stroke({ color: '#4ade80', width: 2.5, alpha: 0.9 });
+      a.circle(wx + Math.cos(t * 0.9) * 11, wy + Math.sin(t * 1.3) * 11, 2.2).fill({
+        color: '#f87171',
+      });
     }
 
     // 6. Admin: Blinking Holographic Skeld Map Table
     const admin = STATION_MAP.rooms.find((r) => r.id === 'admin');
     if (admin) {
-      const ax = (admin.x + admin.w / 2) * tile;
-      const ay = (admin.y + admin.h / 2) * tile;
-      a.roundRect(ax - 28, ay - 14, 56, 28, 4).fill({ color: '#0f2920' });
+      const ax = (admin.x + 3.2) * tile;
+      const ay = (admin.y + 3.5) * tile;
+      a.roundRect(ax - 30, ay - 15, 60, 30, 4).fill({ color: '#0f2920' });
       for (let d = 0; d < 4; d += 1) {
-        const blink = reduced || (Math.floor(t * 2 + d) % 3 !== 0);
+        const blink = reduced || Math.floor(t * 2 + d) % 3 !== 0;
         if (blink) {
-          a.circle(ax - 16 + d * 11, ay + (d % 2 === 0 ? -4 : 5), 2.5).fill({
+          a.circle(ax - 17 + d * 11, ay + (d % 2 === 0 ? -4 : 5), 2.5).fill({
             color: '#4ade80',
           });
         }
       }
     }
 
-    // 7. O2: Bubbling Green Oxygen Scrubbers
+    // 7. O2: Bubbling Green Oxygen Scrubbers & Spinning Intake Fan
     const o2 = STATION_MAP.rooms.find((r) => r.id === 'o2');
     if (o2) {
-      const ox = (o2.x + 1.5) * tile;
-      const oy = (o2.y + 2.2) * tile;
+      const ox = (o2.x + 1.55) * tile;
+      const oy = (o2.y + 1.5) * tile;
       for (let c = 0; c < 2; c += 1) {
         const cx = ox + c * 28;
-        a.roundRect(cx - 10, oy - 18, 20, 36, 6)
+        a.roundRect(cx - 10, oy - 14, 20, 28, 6)
           .fill({ color: '#10382e' })
           .stroke({ color: '#34d399', width: 1.8 });
-        const bubbleY = oy + 10 - ((t * 18 + c * 14) % 24);
-        a.circle(cx, bubbleY, 3).fill({ color: '#6ee7b7', alpha: 0.85 });
+        const bubbleY = oy + 8 - ((t * 18 + c * 14) % 18);
+        a.circle(cx, bubbleY, 2.6).fill({ color: '#6ee7b7', alpha: 0.85 });
+      }
+      const fx = (o2.x + 4.1) * tile;
+      const fy = (o2.y + 1.3) * tile;
+      for (let b = 0; b < 3; b += 1) {
+        const ang = spin * 1.6 + (b * Math.PI * 2) / 3;
+        a.moveTo(fx, fy)
+          .lineTo(fx + Math.cos(ang) * 11, fy + Math.sin(ang) * 11)
+          .stroke({ color: '#94a3b8', width: 2.5 });
       }
     }
 
     // 8. Shields: Pulsing Hexagonal Deflector Array
     const shields = STATION_MAP.rooms.find((r) => r.id === 'shields');
     if (shields) {
-      const shx = (shields.x + shields.w - 2.2) * tile;
-      const shy = (shields.y + shields.h / 2) * tile;
-      a.circle(shx, shy, 20).fill({ color: '#1e2f4f' }).stroke({ color: '#60a5fa', width: 2 });
-      a.circle(shx, shy, 12 * pulse + 3).fill({ color: '#60a5fa', alpha: 0.4 });
-    }
-
-    // 9. Security: Live CCTV Monitor Screens
-    const sec = STATION_MAP.rooms.find((r) => r.id === 'security');
-    if (sec) {
-      const sx = (sec.x + 2) * tile;
-      const sy = (sec.y + 1.3) * tile;
-      for (let m = 0; m < 3; m += 1) {
-        const blink = reduced || (Math.floor(t * 3 + m) % 4 !== 0);
-        a.roundRect(sx + m * 24, sy, 20, 14, 2)
-          .fill({ color: blink ? '#1e3a44' : '#122229' })
-          .stroke({ color: '#0b1014', width: 1.5 });
+      const shx = (shields.x + 4.8) * tile;
+      const shy = (shields.y + 4.2) * tile;
+      a.circle(shx, shy, 21).fill({ color: '#1e2f4f' }).stroke({ color: '#60a5fa', width: 2 });
+      a.circle(shx, shy, 12 * pulse + 3).fill({ color: '#60a5fa', alpha: 0.45 });
+      for (let h = 0; h < 6; h += 1) {
+        const ang = (h * Math.PI) / 3 + spin * 0.25;
+        a.circle(shx + Math.cos(ang) * 14, shy + Math.sin(ang) * 14, 3).fill({
+          color: '#93c5fd',
+        });
       }
     }
 
-    // 10. Communications: Oscillating Radio Sine Wave
+    // 9. Security: 4 Live CCTV Monitor Screens & Blinking Server LEDs
+    const sec = STATION_MAP.rooms.find((r) => r.id === 'security');
+    if (sec) {
+      const sx = (sec.x + 1.45) * tile;
+      const sy = (sec.y + 1.05) * tile;
+      for (let m = 0; m < 4; m += 1) {
+        const blink = reduced || Math.floor(t * 3 + m) % 4 !== 0;
+        a.roundRect(sx + m * 27, sy, 22, 16, 2)
+          .fill({ color: blink ? '#1e3a44' : '#122229' })
+          .stroke({ color: '#0b1014', width: 1.5 });
+        a.circle(sx + m * 27 + 18, sy + 4, 1.5).fill({ color: '#ef4444', alpha: pulse });
+      }
+      // Server rack indicator LEDs
+      for (let r = 0; r < 5; r += 1) {
+        const on = Math.floor(t * 4 + r) % 2 === 0;
+        a.circle((sec.x + 0.65) * tile, (sec.y + 3.8 + r * 0.38) * tile, 2).fill({
+          color: on ? '#4ade80' : '#38bdf8',
+        });
+      }
+    }
+
+    // 10. Communications: Oscillating Radio Sine Wave & EQ Bars
     const comms = STATION_MAP.rooms.find((r) => r.id === 'communications');
     if (comms) {
-      const cx = (comms.x + 2.5) * tile;
-      const cy = (comms.y + 1.4) * tile;
-      a.roundRect(cx - 24, cy - 10, 48, 20, 3)
+      const cx = (comms.x + 2.4) * tile;
+      const cy = (comms.y + 1.25) * tile;
+      a.roundRect(cx - 28, cy - 10, 56, 20, 3)
         .fill({ color: '#152128' })
         .stroke({ color: '#e879f9', width: 1.5 });
-      for (let x = -18; x <= 18; x += 6) {
+      for (let x = -20; x <= 20; x += 6) {
         const yOff = Math.sin(t * 7 + x * 0.35) * 5;
         a.circle(cx + x, cy + yOff, 1.8).fill({ color: '#f0abfc' });
       }
+      // Spectrum EQ bars
+      for (let b = 0; b < 5; b += 1) {
+        const barH = 4 + Math.abs(Math.sin(t * 5 + b * 1.3)) * 11;
+        a.rect((comms.x + 3.9) * tile + b * 6, cy + 7 - barH, 4, barH).fill({
+          color: '#38bdf8',
+        });
+      }
     }
+
+    // 11. Navigation: Cockpit Telemetry Stars & Helm Attitude Ring
+    const nav = STATION_MAP.rooms.find((r) => r.id === 'navigation');
+    if (nav) {
+      const nx = (nav.x + nav.w - 1.15) * tile;
+      const ny = (nav.y + nav.h / 2) * tile;
+      for (let s = 0; s < 4; s += 1) {
+        const sy = ny - 45 + s * 30;
+        const sx = nx - 3 + ((t * 14 + s * 7) % 8);
+        a.circle(sx, sy, 1.4).fill({ color: '#bae6fd', alpha: 0.85 });
+      }
+    }
+
+    // 12. Electrical: Calibrate Distributor Timing Arc
+    a.circle(26.0 * tile, 26.7 * tile, 6).stroke({ color: '#facc15', width: 1.6, alpha: pulse });
   }
 
   private drawDynamicMapOverlays(): void {
@@ -716,6 +1160,37 @@ export class PixiWorld {
       .fill({ color: '#182224' })
       .stroke({ color: alertColor, width: 2 });
     g.circle(sx, sy, 4).fill({ color: alertColor, alpha: this.snapshot.sabotageActive ? pulse : 0.9 });
+
+    // Security Cams desk & Admin Table console markers
+    if (STATION_MAP.securityTerminal) {
+      const stx = STATION_MAP.securityTerminal.x * tile;
+      const sty = STATION_MAP.securityTerminal.y * tile;
+      g.roundRect(stx - 14, sty - 10, 28, 16, 4)
+        .fill({ color: '#132a36', alpha: 0.9 })
+        .stroke({ color: '#38bdf8', width: 1.6, alpha: 0.85 });
+    }
+    if (STATION_MAP.adminTable) {
+      const atx = STATION_MAP.adminTable.x * tile;
+      const aty = STATION_MAP.adminTable.y * tile;
+      g.roundRect(atx - 24, aty - 12, 48, 24, 5).stroke({
+        color: '#4ade80',
+        width: 1.5,
+        alpha: 0.72,
+      });
+    }
+
+    // Hallway CCTV Camera blinking red REC lights when anyone is watching Cams
+    const camsOn = Boolean(this.snapshot.camsActive);
+    for (const cam of STATION_MAP.cameras ?? []) {
+      const cx = cam.x * tile - 6;
+      const cy = cam.y * tile - 24;
+      if (camsOn) {
+        g.circle(cx, cy, 6).fill({ color: '#ef4444', alpha: 0.35 * pulse });
+        g.circle(cx, cy, 2.8).fill({ color: '#f87171', alpha: 0.95 });
+      } else {
+        g.circle(cx, cy, 2.2).fill({ color: '#475569', alpha: 0.8 });
+      }
+    }
 
     // Highlight vents for impostors (and active vent hatch highlight when inside!)
     if (this.snapshot.isImpostor) {
@@ -958,65 +1433,89 @@ export class PixiWorld {
     };
     const magnitude = Math.hypot(axes.x, axes.y);
     const now = performance.now();
+    let desiredDir: Vec2 = { x: 0, y: 0 };
     if (
       this.snapshot.phase === 'playing' &&
       !this.snapshot.ventId &&
       !this.snapshot.inputDisabled
     ) {
       if (magnitude > 0) {
-        if (!this.moving || now - this.lastInput > 50) {
-          this.onMove(axes.x / magnitude, axes.y / magnitude);
+        const nx = axes.x / magnitude;
+        const ny = axes.y / magnitude;
+        desiredDir = { x: nx, y: ny };
+        const dirChanged =
+          Math.abs(nx - this.lastSentX) > 0.01 || Math.abs(ny - this.lastSentY) > 0.01;
+        if (!this.moving || dirChanged || now - this.lastInput > 220) {
+          this.onMove(nx, ny);
           this.lastInput = now;
+          this.lastSentX = nx;
+          this.lastSentY = ny;
           this.moving = true;
         }
-      } else if (this.moving) {
-        this.onMove(0, 0);
-        this.moving = false;
-        this.lastStopSync = now;
-      } else if (
-        !this.snapshot.joystickActive &&
-        Math.hypot(this.snapshot.input.x, this.snapshot.input.y) > 0.01 &&
-        now - this.lastStopSync > 140
-      ) {
-        this.onMove(0, 0);
-        this.lastStopSync = now;
+      } else {
+        if (this.moving) {
+          this.onMove(0, 0);
+          this.moving = false;
+          this.lastSentX = 0;
+          this.lastSentY = 0;
+          this.lastStopSync = now;
+        } else if (
+          !this.snapshot.joystickActive &&
+          Math.hypot(this.snapshot.input.x, this.snapshot.input.y) > 0.01 &&
+          now - this.lastStopSync > 140
+        ) {
+          this.onMove(0, 0);
+          this.lastStopSync = now;
+        }
+        const joyInput = this.snapshot.joystickActive ? this.snapshot.localInput : undefined;
+        if (joyInput && Math.hypot(joyInput.x, joyInput.y) > 0.01) {
+          desiredDir = joyInput;
+        }
       }
+    } else {
+      this.localTrail = [];
     }
 
-    this.drawAnimatedMachines(STATION_MAP.tileSize);
-    this.drawDynamicMapOverlays();
-
-    const self = this.snapshot.players.find((player) => player.id === this.snapshot.selfId);
-    if (self) {
-      const scale = Math.min(this.app.screen.width / 760, this.app.screen.height / 520, 1.3);
-      this.world.scale.set(Math.max(scale, 0.55));
-      const selfNode = this.actorNodes.get(self.id);
-      const camX = selfNode ? selfNode.lastPos.x : self.x;
-      const camY = selfNode ? selfNode.lastPos.y : self.y;
-      this.world.position.set(
-        this.app.screen.width / 2 - camX * this.world.scale.x,
-        this.app.screen.height / 2 - camY * this.world.scale.y,
-      );
+    const reduced = Boolean(this.snapshot.reducedMotion);
+    if (this.lastMachineDrawAt < 0 || (!reduced && this.animTime - this.lastMachineDrawAt >= 33)) {
+      this.lastMachineDrawAt = this.animTime;
+      this.drawAnimatedMachines(STATION_MAP.tileSize);
     }
 
-    // Draw dead bodies (half-suit + bone)
-    this.bodyGraphics.clear();
-    for (const body of this.snapshot.bodies) {
-      const dark = darkenHex(body.color, 0.7);
-      this.bodyGraphics.ellipse(body.x, body.y + 8, 15, 6).fill({ color: '#000000', alpha: 0.35 });
-      this.bodyGraphics
-        .roundRect(body.x - 13, body.y - 3, 22, 13, 6)
-        .fill({ color: body.color })
-        .stroke({ color: '#0b1012', width: 1.8 });
-      this.bodyGraphics
-        .roundRect(body.x - 10, body.y + 3, 16, 6, 3)
-        .fill({ color: dark, alpha: 0.55 });
-      this.bodyGraphics
-        .rect(body.x + 6, body.y - 1, 9, 4)
-        .fill({ color: '#f3f2ea' })
-        .stroke({ color: '#0b1012', width: 1.2 });
-      this.bodyGraphics.circle(body.x + 15, body.y - 1.5, 3).fill({ color: '#f3f2ea' });
-      this.bodyGraphics.circle(body.x + 15, body.y + 3.5, 3).fill({ color: '#f3f2ea' });
+    const overlayKey = `${this.activeThemeId}|${this.snapshot.assignedTasks.join(',')}|${this.snapshot.completedTasks.join(',')}|${this.snapshot.sabotageActive}|${this.snapshot.isImpostor}|${this.snapshot.ventId ?? ''}|${Boolean(this.snapshot.camsActive)}|${Boolean(this.snapshot.highContrastOutlines)}|${reduced}`;
+    if (
+      overlayKey !== this.lastOverlayKey ||
+      (!reduced && this.animTime - this.lastOverlayDrawAt >= 50)
+    ) {
+      this.lastOverlayKey = overlayKey;
+      this.lastOverlayDrawAt = this.animTime;
+      this.drawDynamicMapOverlays();
+    }
+
+    // Draw dead bodies only when bodies list changes
+    const bodiesKey = this.snapshot.bodies
+      .map((b) => `${b.id}:${Math.round(b.x)},${Math.round(b.y)},${b.color}`)
+      .join('|');
+    if (bodiesKey !== this.lastBodiesKey) {
+      this.lastBodiesKey = bodiesKey;
+      this.bodyGraphics.clear();
+      for (const body of this.snapshot.bodies) {
+        const dark = darkenHex(body.color, 0.7);
+        this.bodyGraphics.ellipse(body.x, body.y + 8, 15, 6).fill({ color: '#000000', alpha: 0.35 });
+        this.bodyGraphics
+          .roundRect(body.x - 13, body.y - 3, 22, 13, 6)
+          .fill({ color: body.color })
+          .stroke({ color: '#0b1012', width: 1.8 });
+        this.bodyGraphics
+          .roundRect(body.x - 10, body.y + 3, 16, 6, 3)
+          .fill({ color: dark, alpha: 0.55 });
+        this.bodyGraphics
+          .rect(body.x + 6, body.y - 1, 9, 4)
+          .fill({ color: '#f3f2ea' })
+          .stroke({ color: '#0b1012', width: 1.2 });
+        this.bodyGraphics.circle(body.x + 15, body.y - 1.5, 3).fill({ color: '#f3f2ea' });
+        this.bodyGraphics.circle(body.x + 15, body.y + 3.5, 3).fill({ color: '#f3f2ea' });
+      }
     }
 
     // Pool & animate player nodes
@@ -1026,8 +1525,12 @@ export class PixiWorld {
         this.actors.removeChild(node.container);
         node.container.destroy({ children: true });
         this.actorNodes.delete(id);
+        this.remoteTrack.delete(id);
       }
     }
+
+    const highContrast = Boolean(this.snapshot.highContrastOutlines);
+    const ghostBobStep = reduced ? 0 : Math.round(this.animTime * 0.012);
 
     for (const player of this.snapshot.players) {
       let node = this.actorNodes.get(player.id);
@@ -1054,6 +1557,9 @@ export class PixiWorld {
           label,
           walkPhase: 0,
           lastPos: { x: player.x, y: player.y },
+          lastDrawKey: '',
+          lastLabelText: player.name,
+          lastLabelFill: '#eff4ee',
         };
         this.actorNodes.set(player.id, node);
       }
@@ -1061,45 +1567,148 @@ export class PixiWorld {
       const isSelf = player.id === this.snapshot.selfId;
       const isAlly = this.snapshot.isImpostor && this.snapshot.allies.includes(player.id);
       const isVentedSelf = isSelf && Boolean(this.snapshot.ventId);
-      const direction = isSelf && !isVentedSelf ? this.snapshot.input : { x: 0, y: 0 };
-      const dirMag = Math.hypot(direction.x, direction.y);
       const prevX = node.lastPos.x;
       const prevY = node.lastPos.y;
 
-      if (isVentedSelf) {
-        node.lastPos.x = player.x;
-        node.lastPos.y = player.y;
-      } else {
-        if (isSelf && dirMag > 0 && this.snapshot.phase === 'playing') {
-          const stepX = ((direction.x / dirMag) * this.snapshot.speed * deltaMs) / 1000;
-          const stepY = ((direction.y / dirMag) * this.snapshot.speed * deltaMs) / 1000;
-          if (!player.alive) {
-            node.lastPos.x = Math.max(0, Math.min(pixelWidth(STATION_MAP), node.lastPos.x + stepX));
-            node.lastPos.y = Math.max(0, Math.min(pixelHeight(STATION_MAP), node.lastPos.y + stepY));
-          } else if (isWalkable(STATION_MAP, node.lastPos.x + stepX, node.lastPos.y + stepY)) {
-            node.lastPos.x += stepX;
-            node.lastPos.y += stepY;
-          } else if (
-            Math.abs(stepX) > 0.01 &&
-            isWalkable(STATION_MAP, node.lastPos.x + stepX, node.lastPos.y)
-          ) {
-            node.lastPos.x += stepX;
-          } else if (
-            Math.abs(stepY) > 0.01 &&
-            isWalkable(STATION_MAP, node.lastPos.x, node.lastPos.y + stepY)
-          ) {
-            node.lastPos.y += stepY;
-          }
-        }
-        const correction = Math.min(1, deltaMs / (isSelf && dirMag > 0 ? 180 : 85));
-        const nextX = node.lastPos.x + (player.x - node.lastPos.x) * correction;
-        const nextY = node.lastPos.y + (player.y - node.lastPos.y) * correction;
-        if (isSelf && player.alive && !isWalkable(STATION_MAP, nextX, nextY)) {
+      if (isSelf) {
+        const dirMag = Math.hypot(desiredDir.x, desiredDir.y);
+        if (isVentedSelf || this.snapshot.phase !== 'playing') {
           node.lastPos.x = player.x;
           node.lastPos.y = player.y;
+          this.localTrail = [];
         } else {
-          node.lastPos.x = nextX;
-          node.lastPos.y = nextY;
+          if (dirMag > 0) {
+            const stepX = ((desiredDir.x / dirMag) * this.snapshot.speed * deltaMs) / 1000;
+            const stepY = ((desiredDir.y / dirMag) * this.snapshot.speed * deltaMs) / 1000;
+            if (!player.alive) {
+              node.lastPos.x = Math.max(
+                0,
+                Math.min(pixelWidth(STATION_MAP), node.lastPos.x + stepX),
+              );
+              node.lastPos.y = Math.max(
+                0,
+                Math.min(pixelHeight(STATION_MAP), node.lastPos.y + stepY),
+              );
+            } else if (isWalkable(STATION_MAP, node.lastPos.x + stepX, node.lastPos.y + stepY)) {
+              node.lastPos.x += stepX;
+              node.lastPos.y += stepY;
+            } else if (
+              Math.abs(stepX) > 0.01 &&
+              isWalkable(STATION_MAP, node.lastPos.x + stepX, node.lastPos.y)
+            ) {
+              node.lastPos.x += stepX;
+            } else if (
+              Math.abs(stepY) > 0.01 &&
+              isWalkable(STATION_MAP, node.lastPos.x, node.lastPos.y + stepY)
+            ) {
+              node.lastPos.y += stepY;
+            }
+          }
+
+          this.localTrail.push({ x: node.lastPos.x, y: node.lastPos.y });
+          if (this.localTrail.length > 55) this.localTrail.shift();
+
+          let minTrailDist = Math.hypot(player.x - node.lastPos.x, player.y - node.lastPos.y);
+          for (const pt of this.localTrail) {
+            const d = Math.hypot(player.x - pt.x, player.y - pt.y);
+            if (d < minTrailDist) minTrailDist = d;
+          }
+
+          const serverStopped =
+            dirMag === 0 && Math.hypot(this.snapshot.input.x, this.snapshot.input.y) < 0.01;
+
+          if (minTrailDist > 96) {
+            node.lastPos.x = player.x;
+            node.lastPos.y = player.y;
+            this.localTrail = [{ x: player.x, y: player.y }];
+          } else if (minTrailDist > 18) {
+            const reconcile = 1 - Math.exp(-deltaMs / 90);
+            const nextX = node.lastPos.x + (player.x - node.lastPos.x) * reconcile;
+            const nextY = node.lastPos.y + (player.y - node.lastPos.y) * reconcile;
+            if (!player.alive || isWalkable(STATION_MAP, nextX, nextY)) {
+              node.lastPos.x = nextX;
+              node.lastPos.y = nextY;
+            } else {
+              node.lastPos.x = player.x;
+              node.lastPos.y = player.y;
+            }
+          } else if (serverStopped) {
+            const settle = 1 - Math.exp(-deltaMs / 85);
+            const nextX = node.lastPos.x + (player.x - node.lastPos.x) * settle;
+            const nextY = node.lastPos.y + (player.y - node.lastPos.y) * settle;
+            if (!player.alive || isWalkable(STATION_MAP, nextX, nextY)) {
+              node.lastPos.x = nextX;
+              node.lastPos.y = nextY;
+            } else {
+              node.lastPos.x = player.x;
+              node.lastPos.y = player.y;
+            }
+          }
+        }
+      } else {
+        let track = this.remoteTrack.get(player.id);
+        if (!track) {
+          track = {
+            targetX: player.x,
+            targetY: player.y,
+            lastSnapX: player.x,
+            lastSnapY: player.y,
+            vx: 0,
+            vy: 0,
+            at: now,
+          };
+          this.remoteTrack.set(player.id, track);
+        } else if (
+          Math.abs(player.x - track.lastSnapX) > 0.05 ||
+          Math.abs(player.y - track.lastSnapY) > 0.05
+        ) {
+          const dtSec = Math.max(0.025, Math.min(0.2, (now - track.at) / 1000));
+          const jump = Math.hypot(player.x - track.lastSnapX, player.y - track.lastSnapY);
+          if (jump > 96) {
+            node.lastPos.x = player.x;
+            node.lastPos.y = player.y;
+            track.vx = 0;
+            track.vy = 0;
+          } else {
+            const maxV = this.snapshot.speed * 1.1;
+            let rawVx = (player.x - track.lastSnapX) / dtSec;
+            let rawVy = (player.y - track.lastSnapY) / dtSec;
+            const vMag = Math.hypot(rawVx, rawVy);
+            if (vMag > maxV) {
+              rawVx = (rawVx / vMag) * maxV;
+              rawVy = (rawVy / vMag) * maxV;
+            }
+            track.vx = track.vx * 0.45 + rawVx * 0.55;
+            track.vy = track.vy * 0.45 + rawVy * 0.55;
+          }
+          track.lastSnapX = player.x;
+          track.lastSnapY = player.y;
+          track.targetX = player.x;
+          track.targetY = player.y;
+          track.at = now;
+        } else if (now - track.at > 95) {
+          track.vx *= 0.5;
+          track.vy *= 0.5;
+          if (Math.hypot(track.vx, track.vy) < 4) {
+            track.vx = 0;
+            track.vy = 0;
+          }
+        }
+
+        const sinceSnapshotSec = Math.min(0.045, Math.max(0, (now - track.at) / 1000));
+        const aimX = track.targetX + track.vx * sinceSnapshotSec;
+        const aimY = track.targetY + track.vy * sinceSnapshotSec;
+        const stepDx = (track.vx * deltaMs) / 1000;
+        const stepDy = (track.vy * deltaMs) / 1000;
+        const blend = 1 - Math.exp(-deltaMs / 60);
+        const candX = node.lastPos.x + stepDx + (aimX - (node.lastPos.x + stepDx)) * blend;
+        const candY = node.lastPos.y + stepDy + (aimY - (node.lastPos.y + stepDy)) * blend;
+        if (!player.alive || isWalkable(STATION_MAP, candX, candY)) {
+          node.lastPos.x = candX;
+          node.lastPos.y = candY;
+        } else {
+          node.lastPos.x += (track.targetX - node.lastPos.x) * blend;
+          node.lastPos.y += (track.targetY - node.lastPos.y) * blend;
         }
       }
 
@@ -1110,44 +1719,90 @@ export class PixiWorld {
         node.walkPhase = 0;
       }
 
+      const localFacing =
+        isSelf && Math.abs(desiredDir.x) > 0.1 ? (desiredDir.x < 0 ? -1 : 1) : player.facing;
       node.container.position.set(node.lastPos.x, node.lastPos.y);
       node.container.zIndex = node.lastPos.y;
-      node.label.text = isVentedSelf ? `${player.name} (VENT)` : player.name;
-      node.label.style.fill = isAlly ? '#ff9885' : player.alive ? '#eff4ee' : '#96a8a3';
-      this.drawActorShape(
-        node.gfx,
-        player.color,
-        player.alive,
-        player.facing,
-        node.walkPhase,
-        isSelf,
-        isAlly,
-        isVentedSelf,
+
+      const labelText = isVentedSelf ? `${player.name} (VENT)` : player.name;
+      if (labelText !== node.lastLabelText) {
+        node.lastLabelText = labelText;
+        node.label.text = labelText;
+      }
+      const labelFill = isAlly ? '#ff9885' : player.alive ? '#eff4ee' : '#96a8a3';
+      if (labelFill !== node.lastLabelFill) {
+        node.lastLabelFill = labelFill;
+        node.label.style.fill = labelFill;
+      }
+
+      const animBucket = player.alive ? Math.round(node.walkPhase * 4) : ghostBobStep;
+      const drawKey = `${player.color}|${player.alive ? 1 : 0}|${localFacing >= 0 ? 1 : -1}|${animBucket}|${isSelf ? 1 : 0}|${isAlly ? 1 : 0}|${isVentedSelf ? 1 : 0}|${highContrast ? 1 : 0}|${reduced ? 1 : 0}`;
+      if (drawKey !== node.lastDrawKey) {
+        node.lastDrawKey = drawKey;
+        this.drawActorShape(
+          node.gfx,
+          player.color,
+          player.alive,
+          localFacing,
+          node.walkPhase,
+          isSelf,
+          isAlly,
+          isVentedSelf,
+        );
+      }
+    }
+
+    const self = this.snapshot.players.find((player) => player.id === this.snapshot.selfId);
+    if (self) {
+      const scale = Math.min(this.app.screen.width / 760, this.app.screen.height / 520, 1.3);
+      this.world.scale.set(Math.max(scale, 0.55));
+      const selfNode = this.actorNodes.get(self.id);
+      const camX = selfNode ? selfNode.lastPos.x : self.x;
+      const camY = selfNode ? selfNode.lastPos.y : self.y;
+      this.world.position.set(
+        this.app.screen.width / 2 - camX * this.world.scale.x,
+        this.app.screen.height / 2 - camY * this.world.scale.y,
       );
     }
-    this.actors.sortableChildren = true;
 
-    // Darkness & line-of-sight shadow cone
+    // Cache darkness rect unless theme or sabotage changes
     const worldTheme = (this.snapshot.theme ?? THEMES['aegis-orbital']).world;
-    this.darkness
-      .clear()
-      .rect(-320, -240, pixelWidth(STATION_MAP) + 640, pixelHeight(STATION_MAP) + 480)
-      .fill({
-        color: this.snapshot.sabotageActive ? worldTheme.sabotageDarkness : worldTheme.darknessColor,
-        alpha: 0.78,
-      });
+    const darknessKey = `${this.activeThemeId}|${this.snapshot.sabotageActive ? 1 : 0}`;
+    if (darknessKey !== this.lastDarknessKey) {
+      this.lastDarknessKey = darknessKey;
+      this.darkness
+        .clear()
+        .rect(-320, -240, pixelWidth(STATION_MAP) + 640, pixelHeight(STATION_MAP) + 480)
+        .fill({
+          color: this.snapshot.sabotageActive ? worldTheme.sabotageDarkness : worldTheme.darknessColor,
+          alpha: 0.78,
+        });
+    }
 
     if (self) {
-      if (!self.alive) {
-        this.selfMask
-          .clear()
-          .rect(-320, -240, pixelWidth(STATION_MAP) + 640, pixelHeight(STATION_MAP) + 480)
-          .fill({ color: '#ffffff' });
-      } else {
-        const selfNode = this.actorNodes.get(self.id);
-        const origin = selfNode ? selfNode.lastPos : self;
-        const radius = this.snapshot.vision * this.snapshot.visionScale;
-        this.drawVisibilityPolygon(origin, radius);
+      const selfNode = this.actorNodes.get(self.id);
+      const origin = selfNode ? selfNode.lastPos : self;
+      const radius = this.snapshot.vision * this.snapshot.visionScale;
+      const movedSinceMask =
+        !Number.isFinite(this.lastMaskX) ||
+        Math.hypot(origin.x - this.lastMaskX, origin.y - this.lastMaskY) > 0.65;
+      const radiusChanged =
+        !Number.isFinite(this.lastMaskRadius) || Math.abs(radius - this.lastMaskRadius) > 0.5;
+      const aliveChanged = this.lastMaskAlive !== self.alive;
+
+      if (aliveChanged || (!self.alive ? false : movedSinceMask || radiusChanged)) {
+        this.lastMaskAlive = self.alive;
+        this.lastMaskX = origin.x;
+        this.lastMaskY = origin.y;
+        this.lastMaskRadius = radius;
+        if (!self.alive) {
+          this.selfMask
+            .clear()
+            .rect(-320, -240, pixelWidth(STATION_MAP) + 640, pixelHeight(STATION_MAP) + 480)
+            .fill({ color: '#ffffff' });
+        } else {
+          this.drawVisibilityPolygon(origin, radius);
+        }
       }
     }
   }

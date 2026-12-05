@@ -19,6 +19,7 @@
   let knobY = $state(0);
   let pointerId: number | null = null;
   let lastSentAt = 0;
+  let sentZero = true;
 
   const MAX_RADIUS = 38;
   const DEADZONE = 6;
@@ -31,7 +32,10 @@
     knobY = 0;
     if (wasActive) {
       onActiveChange?.(false);
-      onMove(0, 0);
+      if (!sentZero) {
+        sentZero = true;
+        onMove(0, 0);
+      }
     }
   }
 
@@ -47,7 +51,10 @@
     if (dist <= DEADZONE) {
       knobX = rawX;
       knobY = rawY;
-      onMove(0, 0);
+      if (!sentZero) {
+        sentZero = true;
+        onMove(0, 0);
+      }
       return;
     }
 
@@ -58,8 +65,9 @@
     knobY = ny * clamped;
 
     const now = performance.now();
-    if (forceSend || now - lastSentAt >= 32) {
+    if (forceSend || sentZero || now - lastSentAt >= 32) {
       lastSentAt = now;
+      sentZero = false;
       onMove(nx, ny);
     }
   }

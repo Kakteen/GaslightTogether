@@ -1,0 +1,512 @@
+<script lang="ts">
+  import { onDestroy, onMount } from 'svelte';
+  import type { ChatChannel } from '../game/types';
+  import type { ServerMessage } from '../net/protocol';
+  import CrewAvatar from './CrewAvatar.svelte';
+
+  export interface MeetingChatLine {
+    id: string;
+    name: string;
+    color: string;
+    text: string;
+    at: number;
+    channel: ChatChannel;
+  }
+
+  type MeetingInfo = NonNullable<Extract<ServerMessage, { type: 'snapshot' }>['meeting']>;
+
+  let {
+    meetingInfo,
+    message,
+    selfId,
+    selfAlive,
+    ownRole,
+    allies,
+    myVoteChoice,
+    chat,
+    chatDraft = $bindable(''),
+    onVote,
+    onSendChat,
+  }: {
+    meetingInfo: MeetingInfo;
+    message: string;
+    selfId: string;
+    selfAlive: boolean;
+    ownRole: 'crew' | 'impostor' | null;
+    allies: string[];
+    myVoteChoice: string | null;
+    chat: MeetingChatLine[];
+    chatDraft: string;
+    onVote: (target: string) => void;
+    onSendChat: (event: SubmitEvent) => void;
+  } = $props();
+
+  let nowMs = $state(Date.now());
+  let chatLogEl: HTMLDivElement | undefined = $state();
+  let timer: number | undefined;
+
+  onMount(() => {
+    timer = window.setInterval(() => {
+      nowMs = Date.now();
+    }, 250);
+  });
+
+  onDestroy(() => {
+    if (timer !== undefined) window.clearInterval(timer);
+  });
+
+  const visibleChat = $derived(chat.filter((line) => !selfAlive || line.channel === 'crew'));
+  const secondsLeft = $derived(Math.max(0, Math.ceil((meetingInfo.endsAt - nowMs) / 1000)));
+  const hasVoted = $derived(meetingInfo.votedIds.includes(selfId));
+  const allVotes = $derived(meetingInfo.votes);
+
+  $effect(() => {
+    void visibleChat.length;
+    if (chatLogEl) chatLogEl.scrollTop = chatLogEl.scrollHeight;
+  });
+</script>
+
+<div class="meeting-backdrop">
+  <div class="meeting-tablet" role="dialog" aria-modal="true" aria-labelledby="meeting-heading">
+    <header class="meeting-head">
+      <div class="meeting-title-wrap">
+        <span class="meeting-eyebrow">
+          {meetingInfo.kind === 'body' ? 'BODY REPORTED' : 'EMERGENCY MEETING'} · CALLED BY {meetingInfo.reporterName.toUpperCase()}
+        </span>
+        <h3 id="meeting-heading">
+          {#if meetingInfo.phase === 'discussion'}
+            Crew Discussion
+          {:else if meetingInfo.phase === 'voting'}
+            Who Is The Impostor?
+          {:else}
+            Ballot Results
+          {/if}
+        </h3>
+        <p class="meeting-subtitle">{message}</p>
+      </div>
+      <div class="meeting-timer" class:urgent={secondsLeft <= 5 && meetingInfo.phase !== 'reveal'}>
+        <span>{meetingInfo.phase.toUpperCase()}</span>
+        <strong>{secondsLeft}s</strong>
+      </div>
+    </header>
+
+    <div class="meeting-grid">
+      <div class="meeting-ballots">
+        {#if meetingInfo.phase === 'reveal'}
+          <div class="reveal-banner">{message}</div>
+        {/if}
+
+        <div class="vote-list">
+          {#each meetingInfo.players as candidate (candidate.id)}
+            {@const voterList = allVotes
+              ? Object.entries(allVotes)
+                  .filter(([, target]) => target === candidate.id)
+                  .map(([voterId]) => meetingInfo.players.find((p) => p.id === voterId))
+                  .filter(Boolean)
+              : []}
+            {@const isAlly = ownRole === 'impostor' && allies.includes(candidate.id)}
+            <button
+              class="vote-card"
+              class:my-vote={myVoteChoice === candidate.id}
+              class:dead-candidate={!candidate.alive}
+              disabled={meetingInfo.phase !== 'voting' || !selfAlive || !candidate.alive || hasVoted}
+              onclick={() => onVote(candidate.id)}
+            >
+              <div class="vote-card-top">
+                <CrewAvatar color={candidate.color} alive={candidate.alive} size={24} ally={isAlly} />
+                <div class="candidate-meta">
+                  <strong class:ally-impostor={isAlly}>
+                    {candidate.name}{candidate.id === selfId ? ' (You)' : ''}
+                  </strong>
+                  {#if !candidate.alive}
+                    <small class="state-out">EJECTED</small>
+                  {:else if meetingInfo.votedIds.includes(candidate.id)}
+                    <small class="state-voted">I VOTED</small>
+                  {/if}
+                </div>
+              </div>
+              {#if voterList.length > 0}
+                <div class="vote-pips" aria-label="Votes cast for candidate">
+                  {#each voterList as voter (voter?.id)}
+                    <span
+                      class="vote-pip"
+                      title={voter?.name}
+                      style={`--pip-color:${voter?.color ?? '#999'}`}
+                    ></span>
+                  {/each}
+                </div>
+              {/if}
+            </button>
+          {/each}
+        </div>
+
+        {#if meetingInfo.phase !== 'discussion'}
+          {@const skipVoters = allVotes
+            ? Object.entries(allVotes)
+                .filter(([, target]) => target === 'skip')
+                .map(([voterId]) => meetingInfo.players.find((p) => p.id === voterId))
+                .filter(Boolean)
+            : []}
+          <button
+            class="vote-card skip-vote"
+            class:my-vote={myVoteChoice === 'skip'}
+            disabled={meetingInfo.phase !== 'voting' || !selfAlive || hasVoted}
+            onclick={() => onVote('skip')}
+          >
+            <div class="vote-card-top">
+              <strong>SKIP VOTE</strong>
+              {#if hasVoted && myVoteChoice === 'skip'}
+                <small class="state-voted">LOCKED</small>
+              {/if}
+            </div>
+            {#if skipVoters.length > 0}
+              <div class="vote-pips" aria-label="Players who skipped">
+                {#each skipVoters as voter (voter?.id)}
+                  <span
+                    class="vote-pip"
+                    title={voter?.name}
+                    style={`--pip-color:${voter?.color ?? '#999'}`}
+                  ></span>
+                {/each}
+              </div>
+            {/if}
+          </button>
+        {/if}
+      </div>
+
+      <div class="meeting-chat">
+        <div class="meeting-chat-head">
+          <span>{selfAlive ? 'MEETING COMMS' : 'MEETING + GHOST COMMS'}</span>
+          <span>{selfAlive ? 'CREW CHANNEL' : 'GHOST PRIVATE SEND'}</span>
+        </div>
+        <div class="meeting-chat-log" bind:this={chatLogEl}>
+          {#each visibleChat as line, index (`${line.id}-${line.at}-${index}`)}
+            <div class="chat-entry" class:ghost-entry={line.channel === 'ghost'}>
+              <CrewAvatar color={line.color} alive={line.channel !== 'ghost'} size={18} />
+              <div class="chat-entry-body">
+                {#if line.channel === 'ghost'}<small>[GHOST]</small>{/if}
+                <b>{line.name}</b>
+                <span>{line.text}</span>
+              </div>
+            </div>
+          {:else}
+            <p class="empty-comms">No transmissions yet. Share where you were.</p>
+          {/each}
+        </div>
+        <form onsubmit={onSendChat}>
+          <input
+            bind:value={chatDraft}
+            maxlength="240"
+            placeholder={selfAlive ? 'Transmit to crew…' : 'Whisper in ghost chat…'}
+          />
+          <button type="submit">SEND</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+
+<style>
+  .meeting-backdrop {
+    position: absolute;
+    inset: 0;
+    z-index: 12;
+    background: rgba(5, 9, 13, 0.8);
+    backdrop-filter: blur(8px);
+    display: grid;
+    place-items: center;
+    padding: 16px;
+  }
+  .meeting-tablet {
+    width: min(100%, 960px);
+    max-height: 100%;
+    height: min(620px, 100%);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 18px 20px;
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    background: var(--panel);
+    box-shadow: 0 28px 90px rgba(0, 0, 0, 0.65);
+    overflow: hidden;
+  }
+  .meeting-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 12px;
+  }
+  .meeting-eyebrow {
+    display: block;
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    color: var(--acid);
+    margin-bottom: 4px;
+  }
+  .meeting-head h3 {
+    margin: 0;
+    font-family: var(--display);
+    font-size: 24px;
+    color: var(--text-strong);
+    letter-spacing: -0.02em;
+  }
+  .meeting-subtitle {
+    margin: 2px 0 0;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .meeting-timer {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    padding: 8px 14px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .meeting-timer span {
+    font-size: 10px;
+    color: var(--muted);
+    letter-spacing: 0.06em;
+  }
+  .meeting-timer strong {
+    font-size: 18px;
+    color: var(--acid);
+  }
+  .meeting-timer.urgent {
+    border-color: var(--coral);
+  }
+  .meeting-timer.urgent strong {
+    color: var(--coral);
+  }
+  .meeting-grid {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 1.12fr 0.88fr;
+    gap: 16px;
+  }
+  .meeting-ballots {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    gap: 10px;
+  }
+  .reveal-banner {
+    padding: 10px 14px;
+    border: 1px solid var(--acid);
+    border-radius: 10px;
+    background: var(--surface);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-strong);
+  }
+  .vote-list {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: start;
+    gap: 8px;
+    overflow-y: auto;
+    padding-right: 4px;
+  }
+  .vote-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 56px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    color: var(--text-strong);
+    padding: 10px 12px;
+    text-align: left;
+  }
+  .vote-card:hover:not(:disabled) {
+    border-color: var(--acid);
+    background: var(--surface-alt);
+  }
+  .vote-card.my-vote {
+    border-color: var(--acid);
+    box-shadow: inset 0 0 0 1px var(--acid);
+  }
+  .vote-card.dead-candidate {
+    opacity: 0.44;
+  }
+  .vote-card:disabled {
+    cursor: default;
+  }
+  .vote-card-top {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+  }
+  .candidate-meta {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .candidate-meta strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .candidate-meta strong.ally-impostor {
+    color: var(--coral);
+  }
+  .state-voted,
+  .state-out {
+    font-family: var(--mono);
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    white-space: nowrap;
+  }
+  .state-voted {
+    color: var(--mint);
+  }
+  .state-out {
+    color: var(--muted);
+  }
+  .vote-pips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    padding-left: 34px;
+  }
+  .vote-pip {
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: var(--pip-color);
+    border: 1.5px solid #0b1014;
+  }
+  .skip-vote {
+    background: var(--surface-alt);
+    color: var(--acid);
+    min-height: 46px;
+  }
+  .skip-vote strong {
+    font-family: var(--mono);
+    font-size: 12px;
+    letter-spacing: 0.06em;
+    flex: 1;
+  }
+  .meeting-chat {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface);
+    padding: 12px;
+  }
+  .meeting-chat-head {
+    display: flex;
+    justify-content: space-between;
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--muted);
+    margin-bottom: 10px;
+  }
+  .meeting-chat-log {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-right: 4px;
+  }
+  .chat-entry {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--surface-alt);
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--text);
+  }
+  .chat-entry.ghost-entry {
+    opacity: 0.78;
+    border: 1px dashed var(--line);
+  }
+  .chat-entry-body {
+    min-width: 0;
+    flex: 1;
+    word-break: break-word;
+  }
+  .chat-entry-body b {
+    margin-right: 6px;
+    color: var(--text-strong);
+  }
+  .chat-entry-body small {
+    font-family: var(--mono);
+    font-size: 9px;
+    color: var(--acid);
+    margin-right: 5px;
+  }
+  .empty-comms {
+    margin: auto;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .meeting-chat form {
+    display: flex;
+    gap: 8px;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+  }
+  .meeting-chat input {
+    min-width: 0;
+    flex: 1;
+    background: var(--input-bg);
+    color: var(--text-strong);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 12px;
+  }
+  .meeting-chat form button {
+    min-height: 40px;
+    background: var(--acid);
+    color: var(--accent-text);
+    border: 0;
+    border-radius: 8px;
+    padding: 0 14px;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  @media (max-width: 820px) {
+    .meeting-tablet {
+      height: 100%;
+      padding: 14px;
+    }
+    .meeting-grid {
+      grid-template-columns: 1fr;
+    }
+    .vote-list {
+      grid-template-columns: 1fr;
+      max-height: 220px;
+    }
+  }
+</style>

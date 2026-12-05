@@ -5,6 +5,7 @@ export type ClientMessage =
   | { type: 'color'; color: string }
   | { type: 'leave' }
   | { type: 'ping'; sentAt: number }
+  | { type: 'pong'; sentAt: number }
   | { type: 'ready'; ready: boolean }
   | { type: 'input'; dx: number; dy: number; seq: number }
   | { type: 'chat'; text: string; name?: string }
@@ -22,7 +23,8 @@ export type ClientMessage =
         | 'sabotage'
         | 'restore'
         | 'task'
-        | 'vote';
+        | 'vote'
+        | 'watch-monitor';
       target?: string;
       taskId?: string;
       vote?: string | null;
@@ -70,6 +72,9 @@ export type ServerMessage =
       meeting: MeetingView | null;
       winner: string | null;
       message: string;
+      camsActive?: boolean;
+      camFeeds?: CamFeedView[];
+      adminCounts?: Record<string, number>;
       revealedRoles?: Array<{ id: string; role: Role }>;
     }
   | {
@@ -102,6 +107,14 @@ export interface VisibleBody extends Vec2 {
   id: string;
   color: string;
 }
+export interface CamFeedView {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  players: VisiblePlayer[];
+  bodies: VisibleBody[];
+}
 export interface MeetingView {
   kind: 'body' | 'emergency';
   reporterName: string;
@@ -128,7 +141,7 @@ const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
 export function isClientMessage(value: unknown): value is ClientMessage {
   if (!value || typeof value !== 'object' || !('type' in value)) return false;
   const m = value as Record<string, unknown>;
-  if (m.type === 'ping') return Number.isFinite(m.sentAt);
+  if (m.type === 'ping' || m.type === 'pong') return Number.isFinite(m.sentAt);
   if (m.type === 'hello')
     return (
       typeof m.version === 'string' &&
@@ -172,6 +185,7 @@ export function isClientMessage(value: unknown): value is ClientMessage {
         'restore',
         'task',
         'vote',
+        'watch-monitor',
       ].includes(String(m.action)) &&
       (m.target === undefined || typeof m.target === 'string') &&
       (m.taskId === undefined || typeof m.taskId === 'string') &&

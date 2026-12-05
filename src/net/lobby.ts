@@ -23,25 +23,84 @@ export function createRoomCode(): string {
 }
 
 export async function connectLobby(code: string): Promise<LobbyConnection> {
-  const room = joinRoom(TRYSTERO_CONFIG, code.toUpperCase());
+  const room = joinRoom(TRYSTERO_CONFIG, code.trim().toUpperCase());
   const action = room.makeAction<PeerData>('protocol');
-  const self = await room.getSelf();
+
   let messageCallback: ((message: PeerData, peerId: string) => void) | undefined;
   let joinCallback: ((peerId: string) => void) | undefined;
   let leaveCallback: ((peerId: string) => void) | undefined;
   let errorCallback: ((message: string) => void) | undefined;
-  action.onMessage((message, context) => messageCallback?.(message, context.peerId));
-  room.onPeerJoin(({ peerId }) => joinCallback?.(peerId));
-  room.onPeerLeave(({ peerId }) => leaveCallback?.(peerId));
-  room.onError((error) => errorCallback?.(`${error.code}: ${error.message}`));
+
+  const queuedMessages: Array<[PeerData, string]> = [];
+  const queuedJoins: string[] = [];
+  const queuedLeaves: string[] = [];
+  const queuedErrors: string[] = [];
+
+  action.onMessage((message, context) => {
+    if (messageCallback) messageCallback(message, context.peerId);
+    else queuedMessages.push([message, context.peerId]);
+  });
+  room.onPeerJoin(
+    ({ peerId }) => {
+      if (joinCallback) joinCallback(peerId);
+      else if (!queuedJoins.includes(peerId)) queuedJoins.push(peerId);
+    },
+    { replay: true },
+  );
+  room.onPeerLeave(({ peerId }) => {
+    if (leaveCallback) leaveCallback(peerId);
+    else queuedLeaves.push(peerId);
+  });
+  room.onError((error) => {
+    const detail = `${error.code}: ${error.message}`;
+    if (errorCallback) errorCallback(detail);
+    else queuedErrors.push(detail);
+  });
+
+  const self = await room.getSelf();
+
   return {
     room,
     id: self.peerId,
-    send: (message, target) => void action.send(message, { target }),
-    onMessage: (callback) => (messageCallback = callback),
-    onPeerJoin: (callback) => (joinCallback = callback),
-    onPeerLeave: (callback) => (leaveCallback = callback),
-    onError: (callback) => (errorCallback = callback),
+    send: (message, target) => {
+      void action.send(message, target ? { target } : undefined).catch(() => {});
+    },
+    onMessage: (callback) => {
+      messageCallback = callback;
+      while (queuedMessages.length > 0) {
+        const [msg, peerId] = queuedMessages.shift()!;
+        callback(msg, peerId);
+      }
+    },
+    onPeerJoin: (callback) => {
+      joinCallback = callback;
+      const seen = new Set<string>();
+      while (queuedJoins.length > 0) {
+        const peerId = queuedJoins.shift()!;
+        if (!seen.has(peerId)) {
+          seen.add(peerId);
+          callback(peerId);
+        }
+      }
+      for (const peerId of Object.keys(room.getPeers())) {
+        if (!seen.has(peerId)) {
+          seen.add(peerId);
+          callback(peerId);
+        }
+      }
+    },
+    onPeerLeave: (callback) => {
+      leaveCallback = callback;
+      while (queuedLeaves.length > 0) {
+        callback(queuedLeaves.shift()!);
+      }
+    },
+    onError: (callback) => {
+      errorCallback = callback;
+      while (queuedErrors.length > 0) {
+        callback(queuedErrors.shift()!);
+      }
+    },
     getPeerIds: () => Object.keys(room.getPeers()),
     leave: () => room.leave(),
   };

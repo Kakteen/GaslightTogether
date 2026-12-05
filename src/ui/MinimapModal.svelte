@@ -40,7 +40,13 @@
     aria-labelledby="minimap-title"
     tabindex="-1"
     onclick={(event) => event.stopPropagation()}
-    onkeydown={(event) => event.stopPropagation()}
+    onkeydown={(event) => {
+      if (event.key === 'Escape' || event.key === 'Tab') {
+        event.preventDefault();
+        onClose();
+      }
+      event.stopPropagation();
+    }}
   >
     <header>
       <div>
@@ -258,16 +264,14 @@
     font-size: 11px;
   }
   .task-chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 6px 14px;
   }
   .task-chips span {
-    padding: 6px 10px;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    background: var(--surface);
-    font-size: 11px;
+    padding: 4px 0;
+    border-bottom: 1px solid var(--line);
+    font-size: 12px;
     color: var(--text-strong);
   }
 </style>
