@@ -17,6 +17,8 @@
   import LobbyScreen from './LobbyScreen.svelte';
   import MeetingOverlay from './MeetingOverlay.svelte';
   import EndOverlay from './EndOverlay.svelte';
+  import RoleRevealOverlay from './RoleRevealOverlay.svelte';
+  import KillCutsceneOverlay from './KillCutsceneOverlay.svelte';
   import TaskPanel from './TaskPanel.svelte';
   import MinimapModal from './MinimapModal.svelte';
   import SecurityCamsModal from './SecurityCamsModal.svelte';
@@ -29,10 +31,16 @@
     nearPowerSwitch,
     nearSecurityTerminal,
   } from '../game/rules';
-  import { roomNameById, STATION_MAP, type TaskPoint, type VentPoint } from '../game/map';
+  import {
+    lineVisible,
+    roomNameById,
+    STATION_MAP,
+    type TaskPoint,
+    type VentPoint,
+  } from '../game/map';
   import { DEFAULT_SETTINGS, PLAYER_COLORS } from '../game/defaults';
   import { createDemoBots, DemoBotController } from '../game/demoBots';
-  import type { ChatChannel, GameSettings, GameState, Role } from '../game/types';
+  import type { ChatChannel, GameSettings, GameState, KillEvent, Role } from '../game/types';
   import { attachDiscovery, type PublicListing } from '../net/discovery';
   import { getSoundVolume, playUiTone, setSoundMuted, setSoundVolume } from './sound';
   import {
@@ -98,6 +106,32 @@
   let localInput = $state({ x: 0, y: 0 });
   let shellEl: HTMLElement | undefined = $state();
   let ghostChatEl: HTMLDivElement | undefined = $state();
+  let roleRevealShownFor = $state('');
+  let roleRevealPreview = $state<'crew' | 'impostor' | null>(null);
+  let activeKillCutscene = $state<{ event: KillEvent; perspective: 'killer' | 'victim' } | null>(null);
+  let lastSeenKillId = $state('');
+  let demoFxMenuOpen = $state(false);
+  let demoEndPreview = $state<{ winner: 'crew' | 'impostor'; ownRole: 'crew' | 'impostor' } | null>(null);
+  let demoMeetingPreview = $state<Extract<ServerMessage, { type: 'snapshot' }>['meeting'] | null>(null);
+
+  const autoRoleReveal = $derived(
+    Boolean(
+      gameSnapshot?.phase === 'playing' &&
+        ownRole &&
+        gameSnapshot.matchId &&
+        roleRevealShownFor !== gameSnapshot.matchId,
+    ),
+  );
+  const activeRoleReveal = $derived(roleRevealPreview ?? (autoRoleReveal ? ownRole : null));
+
+  const LIGHTS_SABOTAGE_TASK: TaskPoint = {
+    id: 'electrical-lights-sabotage',
+    name: 'Fix Electrical Lights',
+    room: 'electrical',
+    type: 'lights-sabotage',
+    x: STATION_MAP.powerSwitch.x,
+    y: STATION_MAP.powerSwitch.y,
+  };
 
   const peerLastSeen = new SvelteMap<string, number>();
   const peerJoinedAt = new SvelteMap<string, number>();
@@ -470,10 +504,21 @@
       const next = message as unknown as Extract<ServerMessage, { type: 'snapshot' }>;
       gameSnapshot = next;
       localCompleted = next.ownCompletedTasks;
+      if (next.killEvent && next.killEvent.id !== lastSeenKillId) {
+        lastSeenKillId = next.killEvent.id;
+        taskOpen = null;
+        minimapOpen = false;
+        if (activeMonitor) closeMonitor();
+        activeKillCutscene = {
+          event: next.killEvent,
+          perspective: next.killEvent.killerId === next.selfId ? 'killer' : 'victim',
+        };
+      }
       if (next.phase !== 'playing') {
         taskOpen = null;
         minimapOpen = false;
         activeMonitor = null;
+        demoFxMenuOpen = false;
       }
       if (!next.meeting || next.meeting.phase === 'discussion') {
         myVoteChoice = null;
@@ -525,6 +570,13 @@
     activeMonitor = null;
     myVoteChoice = null;
     localInput = { x: 0, y: 0 };
+    roleRevealShownFor = '';
+    roleRevealPreview = null;
+    activeKillCutscene = null;
+    lastSeenKillId = '';
+    demoFxMenuOpen = false;
+    demoEndPreview = null;
+    demoMeetingPreview = null;
   }
 
   function assignPlayerColor(playerId: string, swatch: string) {
@@ -698,13 +750,18 @@
     return position ? Math.hypot(position.x - x * tile, position.y - y * tile) : Infinity;
   }
 
-  function nearbyTask() {
+  function nearbyTask(): TaskPoint | null {
+    const self = myPlayer();
+    if (!self) return null;
+    const selfPos = { x: self.x, y: self.y };
+    const tile = STATION_MAP.tileSize;
     return (
       STATION_MAP.tasks.find(
         (task) =>
           assignedTasks.includes(task.id) &&
           !localCompleted.includes(task.id) &&
-          distanceTo(task.x, task.y) <= 62,
+          distanceTo(task.x, task.y) <= 68 &&
+          lineVisible(STATION_MAP, selfPos, { x: task.x * tile, y: task.y * tile }),
       ) ?? null
     );
   }
@@ -816,7 +873,8 @@
       }
     }
     if (alive && ownRole === 'crew' && gameSnapshot.sabotageActive && atPowerPanel()) {
-      sendAction('restore');
+      move(0, 0);
+      taskOpen = LIGHTS_SABOTAGE_TASK;
       return;
     }
     const taskCandidate = ownRole === 'crew' ? nearbyTask() : null;
@@ -1081,6 +1139,50 @@
       }, 90);
     }
   }
+  function triggerDemoKillFx(perspective: 'killer' | 'victim') {
+    const selfInfo = players.find((p) => p.id === me) ?? players[0];
+    const botInfo = players.find((p) => p.id !== me) ?? players[1] ?? selfInfo;
+    if (!selfInfo || !botInfo) return;
+    taskOpen = null;
+    minimapOpen = false;
+    demoFxMenuOpen = false;
+    activeKillCutscene = {
+      perspective,
+      event: {
+        id: `demo-kill-${Date.now()}`,
+        killerId: perspective === 'killer' ? selfInfo.id : botInfo.id,
+        killerName: perspective === 'killer' ? selfInfo.name : botInfo.name,
+        killerColor: perspective === 'killer' ? selfInfo.color : botInfo.color,
+        victimId: perspective === 'victim' ? selfInfo.id : botInfo.id,
+        victimName: perspective === 'victim' ? selfInfo.name : botInfo.name,
+        victimColor: perspective === 'victim' ? selfInfo.color : botInfo.color,
+        at: Date.now(),
+      },
+    };
+  }
+
+  function triggerDemoEjectionFx(wasImpostor: boolean) {
+    const ejectedBot = players.find((p) => p.id !== me) ?? players[0];
+    if (!ejectedBot) return;
+    demoFxMenuOpen = false;
+    demoMeetingPreview = {
+      kind: 'emergency',
+      reporterName: name,
+      phase: 'reveal',
+      endsAt: Date.now() + 6000,
+      votedIds: players.map((p) => p.id),
+      votes: Object.fromEntries(players.map((p) => [p.id, ejectedBot.id])),
+      ejectedId: ejectedBot.id,
+      ejectedRole: wasImpostor ? 'impostor' : 'crew',
+      outcome: 'ejected',
+      players: players.map((p) => ({
+        id: p.id,
+        name: p.name,
+        color: p.color,
+        alive: p.id !== ejectedBot.id,
+      })),
+    };
+  }
 </script>
 
 <svelte:head>
@@ -1151,6 +1253,15 @@
         </div>
 
         <div class="header-controls">
+          {#if demoMode && gameSnapshot.phase === 'playing'}
+            <button
+              class="hdr-btn"
+              class:active-fx={demoFxMenuOpen}
+              onclick={() => (demoFxMenuOpen = !demoFxMenuOpen)}
+            >
+              FX TESTER
+            </button>
+          {/if}
           <button
             class="hdr-btn"
             onclick={() => {
@@ -1196,7 +1307,16 @@
             ventId: gameSnapshot.ventId,
             ventTimeLeftMs: gameSnapshot.ventTimeLeftMs,
             camsActive: Boolean(gameSnapshot.camsActive),
-            inputDisabled: Boolean(taskOpen || minimapOpen || activeMonitor || settingsOpen),
+            inputDisabled: Boolean(
+              taskOpen ||
+                minimapOpen ||
+                activeMonitor ||
+                settingsOpen ||
+                activeRoleReveal ||
+                activeKillCutscene ||
+                demoEndPreview ||
+                demoMeetingPreview,
+            ),
             joystickActive,
             theme: THEMES[prefs.theme],
             showRoomLabels: prefs.showRoomLabels,
@@ -1308,8 +1428,10 @@
                 class:is-ready={canUseGeneral}
                 disabled={!canUseGeneral}
                 onclick={() => {
-                  if (canUsePowerSwitch) sendAction('restore');
-                  else if (nearTaskStation) {
+                  if (canUsePowerSwitch) {
+                    move(0, 0);
+                    taskOpen = LIGHTS_SABOTAGE_TASK;
+                  } else if (nearTaskStation) {
                     move(0, 0);
                     taskOpen = nearTaskStation;
                   } else if (canUseCams) openMonitor('cams');
@@ -1430,21 +1552,115 @@
           </div>
         {/if}
 
-        {#if gameSnapshot.phase === 'ended'}
-          <EndOverlay
-            winner={gameSnapshot.winner}
-            message={gameSnapshot.message}
-            revealedRoles={gameSnapshot.revealedRoles ?? []}
+        {#if demoMode && demoFxMenuOpen && gameSnapshot.phase === 'playing'}
+          <aside class="demo-fx-drawer" aria-label="Demo animation tester">
+            <div class="demo-fx-head">
+              <span>DEMO ANIMATION TESTER</span>
+              <button onclick={() => (demoFxMenuOpen = false)}>×</button>
+            </div>
+            <div class="demo-fx-grid">
+              <button onclick={() => { demoFxMenuOpen = false; roleRevealPreview = 'crew'; }}>
+                Role: Crewmate
+              </button>
+              <button onclick={() => { demoFxMenuOpen = false; roleRevealPreview = 'impostor'; }}>
+                Role: Impostor
+              </button>
+              <button onclick={() => triggerDemoKillFx('killer')}>
+                Kill: As Impostor
+              </button>
+              <button onclick={() => triggerDemoKillFx('victim')}>
+                Kill: As Victim
+              </button>
+              <button onclick={() => { demoFxMenuOpen = false; taskOpen = LIGHTS_SABOTAGE_TASK; }}>
+                Lights Sabotage Task
+              </button>
+              <button onclick={() => triggerDemoEjectionFx(true)}>
+                Ejection Reveal
+              </button>
+              <button onclick={() => { demoFxMenuOpen = false; demoEndPreview = { winner: 'crew', ownRole: 'crew' }; }}>
+                End: Crew Win
+              </button>
+              <button onclick={() => { demoFxMenuOpen = false; demoEndPreview = { winner: 'impostor', ownRole: 'impostor' }; }}>
+                End: Impostor Win
+              </button>
+              <button onclick={() => { demoFxMenuOpen = false; demoEndPreview = { winner: 'impostor', ownRole: 'crew' }; }}>
+                End: Crew Defeat
+              </button>
+              <button onclick={() => { demoFxMenuOpen = false; demoEndPreview = { winner: 'crew', ownRole: 'impostor' }; }}>
+                End: Imp Defeat
+              </button>
+            </div>
+          </aside>
+        {/if}
+
+        {#if activeRoleReveal}
+          <RoleRevealOverlay
+            role={activeRoleReveal}
+            impostorCount={gameSettings.impostors}
+            selfId={gameSnapshot.selfId}
             {players}
-            {isHost}
-            onReturn={returnToLobby}
+            {allies}
+            reducedMotion={prefs.reducedMotion}
+            onDone={() => {
+              if (gameSnapshot?.matchId) roleRevealShownFor = gameSnapshot.matchId;
+              roleRevealPreview = null;
+            }}
           />
         {/if}
 
-        {#if gameSnapshot.meeting && gameSnapshot.phase !== 'ended'}
+        {#if activeKillCutscene}
+          <KillCutsceneOverlay
+            killEvent={activeKillCutscene.event}
+            perspective={activeKillCutscene.perspective}
+            onDone={() => (activeKillCutscene = null)}
+          />
+        {/if}
+
+        {#if gameSnapshot.phase === 'ended' || demoEndPreview}
+          {@const previewActive = Boolean(demoEndPreview && gameSnapshot.phase !== 'ended')}
+          {@const effectiveWinner = demoEndPreview?.winner ?? gameSnapshot.winner}
+          {@const effectiveRole = demoEndPreview?.ownRole ?? ownRole}
+          {@const previewRoles =
+            gameSnapshot.revealedRoles ??
+            players.map((player, idx) => ({
+              id: player.id,
+              role: (effectiveWinner === 'impostor'
+                ? (player.id === me && effectiveRole === 'impostor') || (effectiveRole !== 'impostor' && idx === 1)
+                  ? 'impostor'
+                  : 'crew'
+                : player.id === me && effectiveRole === 'impostor'
+                  ? 'impostor'
+                  : idx === 1 && effectiveRole !== 'impostor'
+                    ? 'impostor'
+                    : 'crew') as Role,
+            }))}
+          <EndOverlay
+            winner={effectiveWinner}
+            ownRole={effectiveRole}
+            message={demoEndPreview
+              ? effectiveWinner === 'crew'
+                ? 'The crew secured the station.'
+                : 'The impostors took control.'
+              : gameSnapshot.message}
+            revealedRoles={previewRoles}
+            {players}
+            {isHost}
+            previewMode={previewActive}
+            onDismissPreview={() => (demoEndPreview = null)}
+            onReturn={() => {
+              demoEndPreview = null;
+              returnToLobby();
+            }}
+          />
+        {/if}
+
+        {#if (gameSnapshot.meeting || demoMeetingPreview) && gameSnapshot.phase !== 'ended'}
+          {@const activeMeeting = demoMeetingPreview ?? gameSnapshot.meeting!}
           <MeetingOverlay
-            meetingInfo={gameSnapshot.meeting}
-            message={gameSnapshot.message}
+            meetingInfo={activeMeeting}
+            message={demoMeetingPreview
+              ? `${activeMeeting.players.find((p) => p.id === activeMeeting.ejectedId)?.name ?? 'Crewmate'} was ejected.`
+              : gameSnapshot.message}
             selfId={gameSnapshot.selfId}
             {selfAlive}
             {ownRole}
@@ -1455,6 +1671,11 @@
             onVote={castBallot}
             onSendChat={sendChat}
           />
+          {#if demoMeetingPreview}
+            <button class="demo-close-eject" onclick={() => (demoMeetingPreview = null)}>
+              CLOSE EJECTION PREVIEW
+            </button>
+          {/if}
         {/if}
       </div>
 
@@ -1463,7 +1684,13 @@
           task={taskOpen}
           playerColor={selfActor?.color ?? color}
           onClose={() => (taskOpen = null)}
-          onComplete={(taskId) => sendAction('task', { taskId })}
+          onComplete={(taskId) => {
+            if (taskId === 'electrical-lights-sabotage') {
+              if (gameSnapshot?.sabotageActive) sendAction('restore');
+            } else {
+              sendAction('task', { taskId });
+            }
+          }}
         />
       {/if}
 

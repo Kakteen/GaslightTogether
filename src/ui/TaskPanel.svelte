@@ -28,7 +28,7 @@
     return copy;
   }
 
-  // 1. WIRES DATA (Classic Among Us 4-color wire harness)
+  // 1. WIRES DATA
   const WIRE_DEFS = [
     { id: 0, label: 'RED', color: '#ef4444', highlight: '#fca5a5' },
     { id: 1, label: 'BLUE', color: '#3b82f6', highlight: '#93c5fd' },
@@ -88,7 +88,7 @@
   let scanTimer: number | undefined;
   let scanDir = 1;
 
-  // 5. DOWNLOAD / UPLOAD DATA
+  // 5. DOWNLOAD DATA
   const dlTargetChannel = randInt(22, 78);
   const dlStartChannel = dlTargetChannel > 50 ? randInt(10, 24) : randInt(76, 90);
   const dlPacketId = randInt(100, 999);
@@ -100,8 +100,8 @@
   let dlTimer: number | undefined;
   let dlHolding = $state(false);
 
-  // 6. SEQUENCE (REACTOR SIMON SAYS vs O2 MANIFOLDS 1-10)
-  const isReactorSimon = $derived(task.id === 'reactor-keypad');
+  // 6. SEQUENCE (REACTOR SIMON SAYS vs MANIFOLDS)
+  const isReactorSimon = $derived(task.id === 'reactor-keypad' || task.type === 'sequence');
   const simonRounds = [2, 3, 4].map((len) =>
     Array.from({ length: len }, () => randInt(0, 8)),
   );
@@ -116,8 +116,7 @@
   let manifoldNext = $state(1);
   let manifoldBadTile = $state<number | null>(null);
 
-  // 7. CALIBRATE (WEAPONS ASTEROIDS vs DISTRIBUTOR RINGS)
-  const isWeaponsAsteroids = $derived(task.id === 'weapons-calibrate');
+  // 7. ASTEROIDS & DISTRIBUTOR
   const TARGET_ASTEROIDS = 6;
   interface AsteroidTarget {
     id: number;
@@ -139,6 +138,103 @@
   let distAngles = $state([0, 90, 180]);
   let distLoop: number | undefined;
 
+  // 8. LIGHTS SABOTAGE (5 BREAKER SWITCHES)
+  function initBreakers(): boolean[] {
+    const arr = Array.from({ length: 5 }, () => Math.random() < 0.35);
+    if (arr.every(Boolean)) {
+      arr[0] = false;
+      arr[2] = false;
+      arr[4] = false;
+    }
+    return arr;
+  }
+  let breakers = $state<boolean[]>(initBreakers());
+  const breakersLitCount = $derived(breakers.filter(Boolean).length);
+
+  // 9. CAFETERIA CHUTE (EMPTY GARBAGE)
+  interface DebrisItem {
+    id: number;
+    x: number;
+    y: number;
+    rot: number;
+    kind: 'can' | 'core' | 'tray' | 'wrapper';
+  }
+  let chuteDebris = $state<DebrisItem[]>([
+    { id: 1, x: 58, y: 128, rot: -18, kind: 'can' },
+    { id: 2, x: 108, y: 136, rot: 24, kind: 'tray' },
+    { id: 3, x: 158, y: 132, rot: -12, kind: 'core' },
+    { id: 4, x: 82, y: 102, rot: 35, kind: 'wrapper' },
+    { id: 5, x: 142, y: 100, rot: -28, kind: 'can' },
+    { id: 6, x: 112, y: 74, rot: 14, kind: 'tray' },
+  ]);
+  let chuteLeverPull = $state(0);
+  let chuteDragging = $state(false);
+  let chuteTrackEl: HTMLDivElement | undefined = $state();
+  let chuteFlushed = $state(0);
+  let chuteTimer: number | undefined;
+
+  // 10. STORAGE FUEL CANISTER
+  let fuelLevel = $state(0);
+  let fuelHolding = $state(false);
+  let fuelTimer: number | undefined;
+
+  // 11. O2 FILTER LEAVES
+  interface FilterLeaf {
+    id: number;
+    x: number;
+    y: number;
+    rot: number;
+    hue: string;
+    cleared: boolean;
+  }
+  let o2Leaves = $state<FilterLeaf[]>([
+    { id: 1, x: 138, y: 44, rot: -22, hue: '#d97706', cleared: false },
+    { id: 2, x: 215, y: 66, rot: 34, hue: '#b45309', cleared: false },
+    { id: 3, x: 162, y: 104, rot: 12, hue: '#ca8a04', cleared: false },
+    { id: 4, x: 262, y: 52, rot: -40, hue: '#ea580c', cleared: false },
+    { id: 5, x: 240, y: 136, rot: 28, hue: '#d97706', cleared: false },
+    { id: 6, x: 178, y: 152, rot: -15, hue: '#92400e', cleared: false },
+  ]);
+  const o2ClearedCount = $derived(o2Leaves.filter((l) => l.cleared).length);
+
+  // 12. NAVIGATION CHART COURSE
+  const navNodes = [
+    { x: 46, y: 142, label: 'ORBIT' },
+    { x: 126, y: 64, label: 'BELT' },
+    { x: 222, y: 128, label: 'NEBULA' },
+    { x: 312, y: 52, label: 'DOCK' },
+  ];
+  let navReached = $state(0);
+
+  // 13. SHIELDS PRIME HEXAGONS (7-HEX HONEYCOMB)
+  function initShieldHexes(): boolean[] {
+    const base = [false, true, false, false, true, false, false];
+    return shuffle(base);
+  }
+  const HEX_COORDS = [
+    { cx: 180, cy: 100 }, // center
+    { cx: 180, cy: 52 },  // top
+    { cx: 222, cy: 76 },  // top-right
+    { cx: 222, cy: 124 }, // bottom-right
+    { cx: 180, cy: 148 }, // bottom
+    { cx: 138, cy: 124 }, // bottom-left
+    { cx: 138, cy: 76 },  // top-left
+  ];
+  let shieldsPrimed = $state<boolean[]>(initShieldHexes());
+  const shieldsLeftCount = $derived(shieldsPrimed.filter((v) => !v).length);
+
+  // 14. COMMS RADIO WAVE STABILIZER
+  const commsTargetFreq = randInt(28, 76);
+  const commsTargetAmp = randInt(32, 74);
+  let commsFreq = $state(commsTargetFreq > 52 ? 18 : 84);
+  let commsAmp = $state(commsTargetAmp > 52 ? 22 : 84);
+  const commsLocked = $derived(
+    Math.abs(commsFreq - commsTargetFreq) <= 5 && Math.abs(commsAmp - commsTargetAmp) <= 6,
+  );
+  let commsUploading = $state(false);
+  let commsProgress = $state(0);
+  let commsTimer: number | undefined;
+
   // SHARED STATUS
   let errorMsg = $state('');
   let completedFlash = $state(false);
@@ -159,11 +255,17 @@
     if (scanTimer !== undefined) window.clearInterval(scanTimer);
     if (dlTimer !== undefined) window.clearInterval(dlTimer);
     if (simonTimer !== undefined) window.clearTimeout(simonTimer);
+    if (chuteTimer !== undefined) window.clearInterval(chuteTimer);
+    if (fuelTimer !== undefined) window.clearInterval(fuelTimer);
+    if (commsTimer !== undefined) window.clearInterval(commsTimer);
     if (asteroidLoop !== undefined) window.cancelAnimationFrame(asteroidLoop);
     if (distLoop !== undefined) window.cancelAnimationFrame(distLoop);
     scanTimer = undefined;
     dlTimer = undefined;
     simonTimer = undefined;
+    chuteTimer = undefined;
+    fuelTimer = undefined;
+    commsTimer = undefined;
     asteroidLoop = undefined;
     distLoop = undefined;
   }
@@ -216,7 +318,6 @@
         connectWireToPort(dragWireId, bestPortIdx);
       }
     } else if (leftIdx >= 0 && Math.hypot(pt.x - 44, pt.y - wireY[leftIdx]!) < 26) {
-      // Keep wireSelected on short click so click-to-connect also works
       dragWireId = null;
       dragPoint = null;
       return;
@@ -276,12 +377,12 @@
       cardStatus = 'BAD READ. SWIPE ALL THE WAY ACROSS.';
       playUiTone(220, 0.11);
       cardPosPct = 0;
-    } else if (elapsed < 280) {
+    } else if (elapsed < 260) {
       cardLed = 'bad';
       cardStatus = 'TOO FAST. STEADY SWIPE NEEDED.';
       playUiTone(240, 0.11);
       cardPosPct = 0;
-    } else if (elapsed > 1450) {
+    } else if (elapsed > 1550) {
       cardLed = 'bad';
       cardStatus = 'TOO SLOW. TRY A SMOOTHER PASS.';
       playUiTone(240, 0.11);
@@ -416,7 +517,7 @@
     dlTimer = undefined;
   }
 
-  // --- WEAPONS ASTEROIDS & CALIBRATE HELPERS ---
+  // --- WEAPONS ASTEROIDS & DISTRIBUTOR ---
   function spawnAsteroid(): AsteroidTarget {
     return {
       id: nextAsteroidId++,
@@ -470,6 +571,130 @@
     }
   }
 
+  // --- LIGHTS SABOTAGE BREAKERS ---
+  function toggleBreaker(index: number) {
+    if (completedFlash) return;
+    const next = [...breakers];
+    next[index] = !next[index];
+    breakers = next;
+    playUiTone(next[index] ? 640 + index * 30 : 280, 0.08);
+    if (next.every(Boolean)) {
+      finish();
+    }
+  }
+
+  // --- CAFETERIA CHUTE HELPERS ---
+  function updateChuteLever(clientY: number) {
+    if (!chuteTrackEl || completedFlash) return;
+    const rect = chuteTrackEl.getBoundingClientRect();
+    const pct = Math.max(0, Math.min(100, ((clientY - rect.top) / rect.height) * 100));
+    chuteLeverPull = pct;
+  }
+
+  function flushChuteTick() {
+    if (chuteLeverPull < 62 || completedFlash) return;
+    chuteFlushed = Math.min(100, chuteFlushed + 4.5);
+    chuteDebris = chuteDebris.map((item) => ({
+      ...item,
+      y: item.y + 8,
+      rot: item.rot + 9,
+    }));
+    if (chuteFlushed >= 100) {
+      finish();
+    }
+  }
+
+  // --- FUEL CANISTER HELPERS ---
+  function startFuelHold() {
+    if (completedFlash || fuelTimer !== undefined) return;
+    fuelHolding = true;
+    errorMsg = '';
+    fuelTimer = window.setInterval(() => {
+      fuelLevel = Math.min(100, fuelLevel + 2.4);
+      if (fuelLevel >= 100) {
+        stopFuelHold();
+        finish();
+      }
+    }, 45);
+  }
+
+  function stopFuelHold() {
+    fuelHolding = false;
+    if (fuelTimer !== undefined) window.clearInterval(fuelTimer);
+    fuelTimer = undefined;
+    if (!completedFlash && fuelLevel >= 88) {
+      finish();
+    }
+  }
+
+  // --- O2 LEAVES HELPERS ---
+  function clearO2Leaf(id: number) {
+    if (completedFlash) return;
+    o2Leaves = o2Leaves.map((leaf) => (leaf.id === id ? { ...leaf, cleared: true } : leaf));
+    playUiTone(540 + o2ClearedCount * 55, 0.08);
+    if (o2Leaves.every((leaf) => leaf.cleared)) {
+      finish();
+    }
+  }
+
+  // --- NAVIGATION CHART HELPERS ---
+  function plotNavNode(idx: number) {
+    if (completedFlash) return;
+    if (idx === navReached + 1) {
+      navReached = idx;
+      errorMsg = '';
+      playUiTone(520 + idx * 95, 0.09);
+      if (navReached >= navNodes.length - 1) {
+        finish();
+      }
+    } else if (idx > navReached + 1) {
+      errorMsg = `Plot waypoint ${navNodes[navReached + 1]!.label} first.`;
+      playUiTone(220, 0.09);
+    }
+  }
+
+  // --- SHIELDS HEX HELPERS ---
+  function toggleShieldHex(idx: number) {
+    if (completedFlash) return;
+    if (shieldsPrimed[idx]) return;
+    const next = [...shieldsPrimed];
+    next[idx] = true;
+    shieldsPrimed = next;
+    playUiTone(540 + next.filter(Boolean).length * 50, 0.09);
+    if (next.every(Boolean)) {
+      finish();
+    }
+  }
+
+  // --- COMMS RADIO UPLOAD ---
+  function transmitComms() {
+    if (!commsLocked || commsUploading || completedFlash) {
+      if (!commsLocked) {
+        errorMsg = 'Match both Frequency & Amplitude to the green reference wave first.';
+        playUiTone(220, 0.1);
+      }
+      return;
+    }
+    commsUploading = true;
+    errorMsg = '';
+    playUiTone(700, 0.09);
+    commsTimer = window.setInterval(() => {
+      commsProgress = Math.min(100, commsProgress + 6);
+      if (commsProgress >= 100) {
+        if (commsTimer !== undefined) window.clearInterval(commsTimer);
+        commsTimer = undefined;
+        finish();
+      }
+    }, 45);
+  }
+
+  function hexPoints(cx: number, cy: number, r = 24): string {
+    return Array.from({ length: 6 }, (_, i) => {
+      const a = (Math.PI / 3) * i;
+      return `${(cx + Math.cos(a) * r).toFixed(1)},${(cy + Math.sin(a) * r).toFixed(1)}`;
+    }).join(' ');
+  }
+
   onMount(() => {
     if (task.type === 'scan') {
       scanTimer = window.setInterval(() => {
@@ -492,7 +717,7 @@
       }, 45);
     } else if (task.type === 'sequence' && isReactorSimon) {
       playSimonPattern();
-    } else if (task.type === 'calibrate' && isWeaponsAsteroids) {
+    } else if (task.type === 'asteroids' || (task.type === 'calibrate' && task.id === 'weapons-calibrate')) {
       asteroids = [spawnAsteroid(), { ...spawnAsteroid(), x: 250 }, { ...spawnAsteroid(), x: 170 }];
       const step = () => {
         asteroids = asteroids
@@ -509,7 +734,7 @@
         if (!completedFlash) asteroidLoop = window.requestAnimationFrame(step);
       };
       asteroidLoop = window.requestAnimationFrame(step);
-    } else if (task.type === 'calibrate' && !isWeaponsAsteroids) {
+    } else if (task.type === 'calibrate') {
       const speeds = [2.6, 3.1, 3.6];
       const spin = () => {
         distAngles = distAngles.map((a, idx) =>
@@ -518,6 +743,8 @@
         if (!completedFlash) distLoop = window.requestAnimationFrame(spin);
       };
       distLoop = window.requestAnimationFrame(spin);
+    } else if (task.type === 'chute') {
+      chuteTimer = window.setInterval(flushChuteTick, 55);
     }
   });
 
@@ -545,13 +772,325 @@
   >
     <header class="task-header">
       <div>
-        <span class="task-eyebrow">STATION CONSOLE · {task.room.toUpperCase()}</span>
+        <span class="task-eyebrow">
+          {task.type === 'lights-sabotage' ? 'EMERGENCY SABOTAGE FIX · ELECTRICAL' : `STATION CONSOLE · ${task.room.toUpperCase()}`}
+        </span>
         <h2 id="task-title">{task.name}</h2>
       </div>
       <button class="task-close-icon" aria-label="Close task" onclick={onClose}>×</button>
     </header>
 
-    {#if task.type === 'wires'}
+    {#if task.type === 'lights-sabotage'}
+      <p class="task-hint">
+        Restore station illumination: flip all 5 breaker switches <strong class="mono-hi">ON</strong> ({breakersLitCount}/5 energized).
+      </p>
+      <div class="hardware-bay breaker-box">
+        <div class="breaker-hazard"></div>
+        <div class="breaker-grid">
+          {#each breakers as isOn, idx (`brk-${idx}`)}
+            <button
+              class="breaker-col"
+              class:on={isOn}
+              aria-pressed={isOn}
+              aria-label={`Breaker switch ${idx + 1}: ${isOn ? 'ON' : 'OFF'}`}
+              onclick={() => toggleBreaker(idx)}
+            >
+              <span class="breaker-led" class:lit={isOn}></span>
+              <span class="breaker-slot">
+                <span class="breaker-paddle" class:up={isOn}></span>
+              </span>
+              <span class="breaker-num">0{idx + 1}</span>
+            </button>
+          {/each}
+        </div>
+        <div class="breaker-power-bar">
+          <span>POWER BUS</span>
+          <div class="task-meter compact"><i style={`--progress:${(breakersLitCount / 5) * 100}%`}></i></div>
+          <strong>{Math.round((breakersLitCount / 5) * 100)}%</strong>
+        </div>
+      </div>
+
+    {:else if task.type === 'chute'}
+      <p class="task-hint">
+        Pull and hold the hydraulic lever down (or hold FLUSH) to eject Cafeteria waste ({Math.round(chuteFlushed)}%).
+      </p>
+      <div class="hardware-bay chute-split">
+        <svg viewBox="0 0 240 164" class="engine-svg" aria-hidden="true">
+          <rect x="0" y="0" width="240" height="164" rx="8" fill="#0d171d" />
+          <rect x="18" y="10" width="204" height="134" rx="6" fill="#182730" stroke="#3b4d59" stroke-width="2" />
+          {#each chuteDebris as debris (debris.id)}
+            <g transform={`translate(${debris.x}, ${debris.y}) rotate(${debris.rot})`}>
+              {#if debris.kind === 'can'}
+                <rect x="-12" y="-7" width="24" height="14" rx="3" fill="#94a3b8" stroke="#0f172a" stroke-width="1.5" />
+                <rect x="-4" y="-7" width="8" height="14" fill="#ef4444" />
+              {:else if debris.kind === 'tray'}
+                <rect x="-18" y="-10" width="36" height="20" rx="3" fill="#475569" stroke="#cbd5e1" stroke-width="1.5" />
+              {:else if debris.kind === 'core'}
+                <circle cx="0" cy="0" r="9" fill="#fca5a5" stroke="#b91c1c" stroke-width="2" />
+              {:else}
+                <polygon points="-10,-6 8,-9 12,6 -7,8" fill="#fde047" stroke="#854d0e" stroke-width="1.5" />
+              {/if}
+            </g>
+          {/each}
+          <rect
+            x="18"
+            y="142"
+            width={chuteLeverPull >= 62 ? 20 : 204}
+            height="10"
+            rx="3"
+            fill={chuteLeverPull >= 62 ? '#34d399' : '#f59e0b'}
+          />
+        </svg>
+        <div
+          bind:this={chuteTrackEl}
+          class="engine-throttle-rail chute-rail"
+          role="slider"
+          aria-label="Garbage chute hydraulic lever"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(chuteLeverPull)}
+          tabindex="0"
+          onpointerdown={(e) => {
+            chuteDragging = true;
+            (e.currentTarget as HTMLElement)?.setPointerCapture?.(e.pointerId);
+            updateChuteLever(e.clientY);
+          }}
+          onpointermove={(e) => {
+            if (chuteDragging) updateChuteLever(e.clientY);
+          }}
+          onpointerup={() => {
+            chuteDragging = false;
+            chuteLeverPull = 0;
+          }}
+          onpointercancel={() => {
+            chuteDragging = false;
+            chuteLeverPull = 0;
+          }}
+        >
+          <div class="chute-open-zone"></div>
+          <div class="engine-handle chute-handle" class:in-zone={chuteLeverPull >= 62} style={`top:${Math.max(14, Math.min(86, chuteLeverPull))}%`}>
+            ▼
+          </div>
+        </div>
+      </div>
+      <div class="task-meter"><i style={`--progress:${chuteFlushed}%`}></i></div>
+      <button
+        class="task-action primary-task-btn"
+        onpointerdown={() => (chuteLeverPull = 85)}
+        onpointerup={() => (chuteLeverPull = 0)}
+        onpointerleave={() => (chuteLeverPull = 0)}
+      >
+        HOLD LEVER / FLUSH CHUTE ({Math.round(chuteFlushed)}%)
+      </button>
+
+    {:else if task.type === 'fuel'}
+      <p class="task-hint">
+        Hold the fuel valve to fill the Storage canister up to the green FULL line ({Math.round(fuelLevel)}%).
+      </p>
+      <div class="hardware-bay fuel-bay">
+        <svg viewBox="0 0 260 156" class="engine-svg" aria-hidden="true">
+          <rect x="0" y="0" width="260" height="156" rx="8" fill="#0d151b" />
+          <path d="M 38 22 H 92 L 106 38 V 138 H 38 Z" fill="#991b1b" stroke="#fca5a5" stroke-width="2" />
+          <rect x="52" y="28" width="26" height="8" rx="3" fill="#0d151b" />
+          <rect x="46" y="48" width="52" height="80" rx="5" fill="#18222a" stroke="#475569" stroke-width="1.5" />
+          <rect
+            x="48"
+            y={126 - (fuelLevel / 100) * 76}
+            width="48"
+            height={(fuelLevel / 100) * 76}
+            rx="3"
+            fill={fuelLevel >= 88 ? '#34d399' : '#f59e0b'}
+          />
+          <line x1="44" y1="58" x2="102" y2="58" stroke="#34d399" stroke-width="2" stroke-dasharray="4 3" />
+          <rect x="132" y="54" width="108" height="48" rx="6" fill="#101a21" stroke="#334155" />
+          <text x="186" y="76" text-anchor="middle" fill="#94a3b8" font-size="9" font-family="JetBrains Mono, monospace">FUEL PRESSURE</text>
+          <text x="186" y="94" text-anchor="middle" fill={fuelLevel >= 88 ? '#34d399' : '#facc15'} font-size="16" font-weight="700" font-family="JetBrains Mono, monospace">
+            {Math.round(fuelLevel)}%
+          </text>
+        </svg>
+      </div>
+      <div class="task-meter"><i style={`--progress:${fuelLevel}%`}></i></div>
+      <button
+        class="task-action primary-task-btn"
+        onpointerdown={startFuelHold}
+        onpointerup={stopFuelHold}
+        onpointerleave={stopFuelHold}
+        onpointercancel={stopFuelHold}
+      >
+        {fuelHolding ? 'PUMPING FUEL…' : 'HOLD TO FILL CANISTER'} · {Math.round(fuelLevel)}%
+      </button>
+
+    {:else if task.type === 'o2filter'}
+      <p class="task-hint">
+        Click all leaves clogging the O2 intake grille to vent them ({o2ClearedCount}/6 cleared).
+      </p>
+      <div class="hardware-bay weapons-bay">
+        <svg viewBox="0 0 360 180" class="weapons-svg" role="application" aria-label="O2 filter intake chute">
+          <rect x="0" y="0" width="360" height="180" rx="8" fill="#111a20" />
+          <rect x="14" y="18" width="54" height="144" rx="6" fill="#081014" stroke="#34d399" stroke-width="1.5" stroke-dasharray="4 3" />
+          <text x="41" y="94" text-anchor="middle" fill="#34d399" font-size="9" font-family="JetBrains Mono, monospace">VENT</text>
+          {#each [46, 90, 134] as gy (`grille-${gy}`)}
+            <line x1="82" y1={gy} x2="342" y2={gy} stroke="#263844" stroke-width="4" stroke-linecap="round" />
+          {/each}
+          {#each o2Leaves as leaf (leaf.id)}
+            {#if !leaf.cleared}
+              <g
+                transform={`translate(${leaf.x}, ${leaf.y}) rotate(${leaf.rot})`}
+                class="leaf-target"
+                role="button"
+                tabindex="0"
+                aria-label={`Remove O2 filter leaf ${leaf.id}`}
+                onclick={() => clearO2Leaf(leaf.id)}
+                onkeydown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') clearO2Leaf(leaf.id);
+                }}
+              >
+                <circle cx="0" cy="0" r="24" fill="transparent" />
+                <ellipse cx="0" cy="0" rx="18" ry="10" fill={leaf.hue} stroke="#fde68a" stroke-width="1.5" />
+                <line x1="-18" y1="0" x2="18" y2="0" stroke="#78350f" stroke-width="1.5" />
+              </g>
+            {/if}
+          {/each}
+        </svg>
+      </div>
+
+    {:else if task.type === 'chart'}
+      <p class="task-hint">
+        Click each constellation waypoint in sequence to steer The Skeld ({navReached + 1}/{navNodes.length}).
+      </p>
+      <div class="hardware-bay weapons-bay">
+        <svg viewBox="0 0 360 184" class="weapons-svg" role="application" aria-label="Star navigation chart">
+          <rect x="0" y="0" width="360" height="184" rx="8" fill="#07101d" />
+          {#each [35, 92, 148] as gy (`ng-${gy}`)}
+            <line x1="12" y1={gy} x2="348" y2={gy} stroke="#13263e" stroke-width="1" />
+          {/each}
+          <polyline
+            fill="none"
+            stroke="#38bdf8"
+            stroke-width="2"
+            stroke-dasharray="5 5"
+            opacity="0.55"
+            points={navNodes.map((n) => `${n.x},${n.y}`).join(' ')}
+          />
+          <polyline
+            fill="none"
+            stroke="#34d399"
+            stroke-width="3"
+            points={navNodes.slice(0, navReached + 1).map((n) => `${n.x},${n.y}`).join(' ')}
+          />
+          {#each navNodes as node, idx (node.label)}
+            {@const visited = idx <= navReached}
+            {@const isNext = idx === navReached + 1}
+            <g
+              class="wire-port"
+              role="button"
+              tabindex="0"
+              aria-label={`Waypoint ${idx + 1}: ${node.label}`}
+              onclick={() => plotNavNode(idx)}
+              onkeydown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') plotNavNode(idx);
+              }}
+            >
+              <circle
+                cx={node.x}
+                cy={node.y}
+                r={isNext ? 15 : 11}
+                fill={visited ? '#34d399' : isNext ? 'rgba(56,189,248,0.28)' : '#1e293b'}
+                stroke={visited ? '#bbf7d0' : isNext ? '#38bdf8' : '#64748b'}
+                stroke-width="2"
+              />
+              <text x={node.x} y={node.y + 24} text-anchor="middle" fill="#cbd5e1" font-size="9" font-family="JetBrains Mono, monospace">
+                {node.label}
+              </text>
+            </g>
+          {/each}
+          <!-- Ship icon at current node -->
+          <polygon
+            points={`${navNodes[navReached]!.x + 12},${navNodes[navReached]!.y} ${navNodes[navReached]!.x - 9},${navNodes[navReached]!.y - 8} ${navNodes[navReached]!.x - 5},${navNodes[navReached]!.y} ${navNodes[navReached]!.x - 9},${navNodes[navReached]!.y + 8}`}
+            fill="#facc15"
+            stroke="#0f172a"
+            stroke-width="1.5"
+          />
+        </svg>
+      </div>
+
+    {:else if task.type === 'shields'}
+      <p class="task-hint">
+        Click all crimson hexagons to prime deflector shields ({7 - shieldsLeftCount}/7 active).
+      </p>
+      <div class="hardware-bay weapons-bay">
+        <svg viewBox="0 0 360 200" class="weapons-svg" role="application" aria-label="Shields deflector honeycomb">
+          <rect x="0" y="0" width="360" height="200" rx="8" fill="#0b131b" />
+          {#each HEX_COORDS as hex, idx (`hex-${idx}`)}
+            {@const primed = shieldsPrimed[idx]}
+            <polygon
+              points={hexPoints(hex.cx, hex.cy, 25)}
+              fill={primed ? '#bae6fd' : '#ef4444'}
+              fill-opacity={primed ? 0.92 : 0.8}
+              stroke={primed ? '#38bdf8' : '#7f1d1d'}
+              stroke-width="3"
+              class="wire-port"
+              role="button"
+              tabindex="0"
+              aria-label={`Shield cell ${idx + 1}: ${primed ? 'Primed' : 'Needs priming'}`}
+              onclick={() => toggleShieldHex(idx)}
+              onkeydown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') toggleShieldHex(idx);
+              }}
+            />
+          {/each}
+        </svg>
+      </div>
+
+    {:else if task.type === 'comms'}
+      <p class="task-hint">
+        Match Frequency & Amplitude to the green Skeld carrier wave, then upload telemetry.
+      </p>
+      <div class="hardware-bay">
+        <svg viewBox="0 0 360 88" class="wave-scope" aria-hidden="true">
+          <rect x="0" y="0" width="360" height="88" rx="6" fill="#091318" />
+          <polyline
+            fill="none"
+            stroke="#34d399"
+            stroke-width="2"
+            stroke-dasharray="4 4"
+            opacity="0.72"
+            points={Array.from({ length: 46 }, (_, i) => {
+              const x = i * 8;
+              const y = 44 + Math.sin(i * (0.14 + commsTargetFreq * 0.0045)) * (8 + commsTargetAmp * 0.34);
+              return `${x},${y}`;
+            }).join(' ')}
+          />
+          <polyline
+            fill="none"
+            stroke={commsLocked ? '#34d399' : '#f59e0b'}
+            stroke-width="2.6"
+            points={Array.from({ length: 46 }, (_, i) => {
+              const x = i * 8;
+              const y = 44 + Math.sin(i * (0.14 + commsFreq * 0.0045)) * (8 + commsAmp * 0.34);
+              return `${x},${y}`;
+            }).join(' ')}
+          />
+        </svg>
+      </div>
+      <div class="comms-knobs">
+        <label>
+          <span>FREQUENCY ({commsFreq} MHz)</span>
+          <input class="calibration" type="range" min="10" max="90" bind:value={commsFreq} />
+        </label>
+        <label>
+          <span>AMPLITUDE ({commsAmp}%)</span>
+          <input class="calibration" type="range" min="10" max="90" bind:value={commsAmp} />
+        </label>
+      </div>
+      {#if commsUploading}
+        <div class="task-meter"><i style={`--progress:${commsProgress}%`}></i></div>
+      {/if}
+      <button class="task-action" class:primary-task-btn={commsLocked} onclick={transmitComms}>
+        {commsUploading ? `UPLOADING TELEMETRY… ${commsProgress}%` : commsLocked ? 'CARRIER LOCKED · TRANSMIT LOGS' : 'ALIGN WAVES TO UNLOCK UPLOAD'}
+      </button>
+
+    {:else if task.type === 'wires'}
       {@const connectedCount = Object.keys(wireConnections).length}
       <p class="task-hint">Drag each insulated cable across to its matching color conduit ({connectedCount}/4).</p>
       <div class="hardware-bay wires-bay">
@@ -567,7 +1106,6 @@
         >
           <rect x="0" y="0" width="400" height="248" rx="8" fill="#182026" />
           <rect x="6" y="6" width="388" height="236" rx="6" fill="#202a31" stroke="#3b4954" stroke-width="1.5" />
-
           {#each leftWires as wireId, idx (`left-${wireId}`)}
             {@const wire = WIRE_DEFS[wireId]!}
             {@const y = wireY[idx]!}
@@ -596,7 +1134,6 @@
               <circle cx="18" cy={y} r="3" fill={wire.color} />
             </g>
           {/each}
-
           {#each rightPorts as portColorId, idx (`right-${portColorId}-${idx}`)}
             {@const wire = WIRE_DEFS[portColorId]!}
             {@const y = wireY[idx]!}
@@ -618,17 +1155,9 @@
               <rect x="356" y={y - 14} width="32" height="28" rx="4" fill="#10171c" stroke="#4a5964" stroke-width="2" />
               <rect x="344" y={y - 4} width="12" height="8" rx="2" fill="#b45309" />
               <rect x="358" y={y - 7} width="18" height="14" rx="3" fill={wire.color} />
-              <circle
-                cx="381"
-                cy={y}
-                r="4"
-                fill={isLinked ? '#34d399' : '#334155'}
-                stroke="#0f172a"
-                stroke-width="1"
-              />
+              <circle cx="381" cy={y} r="4" fill={isLinked ? '#34d399' : '#334155'} stroke="#0f172a" stroke-width="1" />
             </g>
           {/each}
-
           {#each Object.entries(wireConnections) as [wireIdStr, portIdx] (`conn-${wireIdStr}`)}
             {@const wireId = Number(wireIdStr)}
             {@const leftIdx = leftWires.indexOf(wireId)}
@@ -638,7 +1167,6 @@
             <path d={path} fill="none" stroke={wire.color} stroke-width="9" stroke-linecap="round" />
             <path d={path} fill="none" stroke={wire.highlight} stroke-width="2.5" stroke-linecap="round" opacity="0.6" />
           {/each}
-
           {#if dragWireId !== null && dragPoint}
             {@const leftIdx = leftWires.indexOf(dragWireId)}
             {@const wire = WIRE_DEFS[dragWireId]!}
@@ -647,12 +1175,12 @@
             <path d={path} fill="none" stroke={wire.color} stroke-width="9" stroke-linecap="round" />
             <circle cx={dragPoint.x} cy={dragPoint.y} r="6" fill="#f59e0b" stroke="#090d10" stroke-width="1.5" />
           {/if}
-
           {#if wireSparkAt}
             <circle cx={wireSparkAt.x} cy={wireSparkAt.y} r="14" fill={wireSparkAt.color} opacity="0.7" />
           {/if}
         </svg>
       </div>
+
     {:else if task.type === 'scan'}
       <p class="task-hint">Initiate MedBay bio-sweep, then lock pulse inside the green resonance window.</p>
       <div class="hardware-bay medbay-chamber">
@@ -721,6 +1249,7 @@
           LOCK BIO-PULSE ({Math.round(livePulse)} BPM)
         </button>
       {/if}
+
     {:else if task.type === 'engine'}
       {@const engineAligned = Math.abs(engineAngle - engineTargetAngle) <= 3}
       <p class="task-hint">
@@ -781,15 +1310,8 @@
             if (e.key === 'ArrowDown') engineAngle = Math.max(-45, engineAngle - 2);
           }}
         >
-          <div
-            class="engine-target-notch"
-            style={`top:${((45 - engineTargetAngle) / 90) * 100}%`}
-          ></div>
-          <div
-            class="engine-handle"
-            class:in-zone={engineAligned}
-            style={`top:${((45 - engineAngle) / 90) * 100}%`}
-          >
+          <div class="engine-target-notch" style={`top:${((45 - engineTargetAngle) / 90) * 100}%`}></div>
+          <div class="engine-handle" class:in-zone={engineAligned} style={`top:${((45 - engineAngle) / 90) * 100}%`}>
             ≡
           </div>
         </div>
@@ -797,13 +1319,14 @@
       <button class="task-action" class:primary-task-btn={engineAligned} onclick={lockEngine}>
         {engineAligned ? 'IGNITE & LOCK THRUSTER' : `ALIGN NOZZLE (${engineAngle > 0 ? '+' : ''}${engineAngle}°)`}
       </button>
+
     {:else if task.type === 'download'}
       {@const inTune = Math.abs(dlChannel - dlTargetChannel) <= 6}
       <p class="task-hint">
         {#if !dlLocked}
           Tune carrier wave to <strong class="mono-hi">{dlTargetChannel} MHz</strong> for Packet #{dlPacketId} ({dlSizeMb} MB).
         {:else}
-          Hold transfer button to stream data packets across The Skeld network.
+          Hold transfer button to pull security logs onto your tablet.
         {/if}
       </p>
 
@@ -839,14 +1362,7 @@
           <div class="zone-window" style={`left:${dlTargetChannel - 6}%;width:12%`}></div>
           <div class="zone-cursor" class:in-zone={inTune} style={`left:${dlChannel}%`}></div>
         </div>
-        <input
-          class="calibration"
-          aria-label="Carrier frequency tuner"
-          type="range"
-          min="0"
-          max="100"
-          bind:value={dlChannel}
-        />
+        <input class="calibration" aria-label="Carrier frequency tuner" type="range" min="0" max="100" bind:value={dlChannel} />
         <button class="task-action" class:primary-task-btn={inTune} onclick={lockChannel}>
           {inTune ? `LOCK CARRIER (${dlChannel} MHz)` : `TUNE TO ${dlTargetChannel} MHz (${dlChannel})`}
         </button>
@@ -862,8 +1378,8 @@
             <div class="flying-packet second" style={`left:${(dlPacketOffset + 50) % 100}%`}>▤</div>
           </div>
           <div class="folder-node">
-            <span>SERVER</span>
-            <strong>SKELD</strong>
+            <span>TABLET</span>
+            <strong>CREW</strong>
           </div>
         </div>
         <div class="task-meter"><i style={`--progress:${dlTransferPct}%`}></i></div>
@@ -874,9 +1390,10 @@
           onpointerleave={stopTransferHold}
           onpointercancel={stopTransferHold}
         >
-          {dlHolding ? 'TRANSFERRING' : 'HOLD TO TRANSFER'} · {Math.round(dlTransferPct)}% ({Math.round((dlTransferPct / 100) * dlSizeMb)}/{dlSizeMb} MB)
+          {dlHolding ? 'DOWNLOADING' : 'HOLD TO DOWNLOAD'} · {Math.round(dlTransferPct)}% ({Math.round((dlTransferPct / 100) * dlSizeMb)}/{dlSizeMb} MB)
         </button>
       {/if}
+
     {:else if task.type === 'sequence' && isReactorSimon}
       <p class="task-hint">
         Watch the cyan reactor sequence on the left, then mirror it on the right keypad (Round {simonRoundIdx + 1}/3).
@@ -912,6 +1429,7 @@
           </div>
         </div>
       </div>
+
     {:else if task.type === 'sequence'}
       <p class="task-hint">
         Clear intake manifold panels in ascending numeric order: next <strong class="mono-hi">#{manifoldNext}</strong> of 10.
@@ -929,7 +1447,8 @@
           </button>
         {/each}
       </div>
-    {:else if task.type === 'calibrate' && isWeaponsAsteroids}
+
+    {:else if task.type === 'asteroids' || (task.type === 'calibrate' && task.id === 'weapons-calibrate')}
       <p class="task-hint">
         Click asteroids drifting across the radar reticle to clear them ({asteroidsCleared}/{TARGET_ASTEROIDS}).
       </p>
@@ -974,8 +1493,9 @@
           {/if}
         </svg>
       </div>
+
     {:else if task.type === 'calibrate'}
-      <p class="task-hint">Press LOCK when the spinning contact tab aligns with the green relay notch ({distStage + 1}/3).</p>
+      <p class="task-hint">Press CALIBRATE when the spinning contact tab aligns with the green relay notch ({distStage + 1}/3).</p>
       <div class="distributor-stack">
         {#each [0, 1, 2] as idx (idx)}
           {@const done = idx < distStage}
@@ -997,6 +1517,7 @@
           </div>
         {/each}
       </div>
+
     {:else}
       <p class="task-hint">Grab and swipe your ID badge smoothly across the magnetic reader.</p>
       <div class="hardware-bay card-bay">
@@ -1126,6 +1647,137 @@
     border-radius: 10px;
     background: var(--surface);
   }
+  .breaker-box {
+    display: grid;
+    gap: 12px;
+    background: #141a1e;
+  }
+  .breaker-hazard {
+    height: 10px;
+    border-radius: 4px;
+    background: repeating-linear-gradient(
+      -45deg,
+      #facc15 0 10px,
+      #18181b 10px 20px
+    );
+  }
+  .breaker-grid {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 10px;
+    padding: 8px 4px;
+  }
+  .breaker-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 6px;
+    border-radius: 8px;
+    border: 1px solid #334155;
+    background: #1e293b;
+    color: #94a3b8;
+    font-family: var(--mono);
+  }
+  .breaker-col.on {
+    border-color: #34d399;
+    background: #162e29;
+  }
+  .breaker-led {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #991b1b;
+    border: 1px solid #090d10;
+  }
+  .breaker-led.lit {
+    background: #34d399;
+    box-shadow: 0 0 10px #34d399;
+  }
+  .breaker-slot {
+    position: relative;
+    width: 28px;
+    height: 54px;
+    border-radius: 6px;
+    background: #090d10;
+    border: 1px solid #475569;
+  }
+  .breaker-paddle {
+    position: absolute;
+    left: 3px;
+    right: 3px;
+    bottom: 4px;
+    height: 22px;
+    border-radius: 4px;
+    background: #e11d48;
+    border: 1px solid #fecdd3;
+    transition: transform 120ms ease, background 120ms ease;
+  }
+  .breaker-paddle.up {
+    transform: translateY(-24px);
+    background: #34d399;
+    border-color: #dcfce7;
+  }
+  .breaker-num {
+    font-size: 10px;
+    font-weight: 700;
+  }
+  .breaker-power-bar {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    gap: 10px;
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--muted);
+  }
+  .breaker-power-bar strong {
+    color: var(--text-strong);
+  }
+  .task-meter.compact {
+    margin: 0;
+  }
+  .chute-split,
+  .engine-split {
+    display: grid;
+    grid-template-columns: 1fr 64px;
+    gap: 12px;
+    align-items: stretch;
+  }
+  .chute-rail {
+    background: #0d161b;
+  }
+  .chute-open-zone {
+    position: absolute;
+    left: 6px;
+    right: 6px;
+    bottom: 6px;
+    height: 36%;
+    border-radius: 6px;
+    background: rgba(52, 211, 153, 0.22);
+    border: 1px dashed #34d399;
+  }
+  .fuel-bay {
+    padding: 6px;
+  }
+  .leaf-target {
+    cursor: pointer;
+  }
+  .comms-knobs {
+    display: grid;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .comms-knobs label {
+    display: grid;
+    gap: 4px;
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--muted);
+  }
+  .comms-knobs .calibration {
+    margin: 0;
+  }
   .wires-bay {
     padding: 6px;
   }
@@ -1199,19 +1851,13 @@
     display: block;
     margin-bottom: 12px;
   }
-  .engine-split {
-    display: grid;
-    grid-template-columns: 1fr 64px;
-    gap: 12px;
-    align-items: stretch;
-  }
   .engine-viewport {
     display: grid;
     gap: 6px;
   }
   .engine-svg {
     width: 100%;
-    height: 148px;
+    height: 156px;
     display: block;
     border-radius: 8px;
   }
@@ -1266,7 +1912,7 @@
   }
   .wave-scope {
     width: 100%;
-    height: 72px;
+    height: 82px;
     display: block;
   }
   .transfer-visual {

@@ -121,7 +121,8 @@
   white-space: nowrap;
 }
 
-.hdr-btn:hover {
+.hdr-btn:hover,
+.hdr-btn.active-fx {
   border-color: var(--acid);
   color: var(--acid);
 }
@@ -129,6 +130,85 @@
 .hdr-btn.leave:hover {
   border-color: var(--coral);
   color: var(--coral);
+}
+
+.demo-fx-drawer {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 15;
+  width: min(320px, calc(100vw - 28px));
+  padding: 12px;
+  border: 1px solid var(--acid);
+  border-radius: 12px;
+  background: var(--panel);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+  display: grid;
+  gap: 10px;
+}
+
+.demo-fx-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--acid);
+}
+
+.demo-fx-head button {
+  min-width: 26px;
+  min-height: 26px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-strong);
+  font-size: 15px;
+  line-height: 1;
+}
+
+.demo-fx-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.demo-fx-grid button {
+  min-height: 34px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-strong);
+  font-family: var(--mono);
+  font-size: 10px;
+  text-align: left;
+}
+
+.demo-fx-grid button:hover {
+  border-color: var(--acid);
+  color: var(--acid);
+}
+
+.demo-close-eject {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  min-height: 38px;
+  padding: 8px 16px;
+  border: 1px solid var(--acid);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--acid);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
 }
 
 .game-viewport {

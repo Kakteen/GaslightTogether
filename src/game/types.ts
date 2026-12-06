@@ -54,8 +54,20 @@ export interface MeetingState {
   outcome: MeetingOutcome | null;
 }
 
+export interface KillEvent {
+  id: string;
+  killerId: string;
+  killerName: string;
+  killerColor: string;
+  victimId: string;
+  victimName: string;
+  victimColor: string;
+  at: number;
+}
+
 export interface GameState {
   version: number;
+  matchId: string;
   phase: Phase;
   hostId: string;
   players: Record<string, PlayerState>;
@@ -66,6 +78,7 @@ export interface GameState {
   completedTasks: string[];
   sabotageActive: boolean;
   sabotageCooldownEndsAt: number;
+  lastKill: KillEvent | null;
   winner: 'crew' | 'impostor' | null;
   message: string;
 }

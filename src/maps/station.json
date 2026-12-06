@@ -11,30 +11,30 @@
   },
   "powerSwitch": {
     "room": "electrical",
-    "x": 27.5,
-    "y": 27.5
+    "x": 23.1,
+    "y": 29.25
   },
   "securityTerminal": {
     "room": "security",
-    "x": 16.9,
-    "y": 18.4
+    "x": 17.0,
+    "y": 18.65
   },
   "adminTable": {
     "room": "admin",
-    "x": 43.2,
+    "x": 43.35,
     "y": 22.5
   },
   "cafeteriaSpawns": [
     { "x": 33.4, "y": 7.4 },
-    { "x": 36, "y": 6.1 },
+    { "x": 36.0, "y": 6.1 },
     { "x": 38.6, "y": 7.4 },
     { "x": 39.4, "y": 9.5 },
     { "x": 38.6, "y": 11.7 },
-    { "x": 36, "y": 12.9 },
+    { "x": 36.0, "y": 12.9 },
     { "x": 33.4, "y": 11.7 },
     { "x": 32.6, "y": 9.5 },
-    { "x": 34.5, "y": 6.4 },
-    { "x": 37.5, "y": 12.6 }
+    { "x": 34.4, "y": 6.5 },
+    { "x": 37.6, "y": 12.5 }
   ],
   "hullPolygon": [
     { "x": 4.1, "y": 4.4 },
@@ -71,10 +71,42 @@
     { "x": 4.1, "y": 34.5, "h": 4.4 }
   ],
   "cameras": [
-    { "id": "cam-medbay", "label": "MedBay Hallway", "x": 24.5, "y": 8.5 },
-    { "id": "cam-reactor", "label": "Reactor / Security", "x": 10.5, "y": 21.5 },
-    { "id": "cam-admin", "label": "Admin Hallway", "x": 35.5, "y": 22.5 },
-    { "id": "cam-nav", "label": "Navigation Hall", "x": 57.5, "y": 20.5 }
+    {
+      "id": "cam-medbay",
+      "label": "MedBay Hallway",
+      "x": 24.5,
+      "y": 7.45,
+      "mountX": 24.5,
+      "mountY": 6.95,
+      "angle": 90
+    },
+    {
+      "id": "cam-reactor",
+      "label": "Reactor / Security",
+      "x": 9.45,
+      "y": 20.45,
+      "mountX": 8.92,
+      "mountY": 19.92,
+      "angle": 45
+    },
+    {
+      "id": "cam-admin",
+      "label": "Admin Hallway",
+      "x": 36.55,
+      "y": 21.45,
+      "mountX": 37.08,
+      "mountY": 20.92,
+      "angle": 135
+    },
+    {
+      "id": "cam-nav",
+      "label": "Navigation Hall",
+      "x": 58.55,
+      "y": 19.45,
+      "mountX": 59.08,
+      "mountY": 18.92,
+      "angle": 135
+    }
   ],
   "rooms": [
     {
@@ -251,217 +283,279 @@
     { "x": 46, "y": 37, "w": 3, "h": 2 }
   ],
   "walls": [],
+  "obstacles": [
+    { "id": "obs-cafe-emergency", "room": "cafeteria", "kind": "emergency-table", "shape": "circle", "x": 36, "y": 9.5, "r": 1.38, "blocksVision": false },
+    { "id": "obs-cafe-table-nw", "room": "cafeteria", "kind": "dining-table", "shape": "circle", "x": 32.1, "y": 5.9, "r": 0.62, "blocksVision": false },
+    { "id": "obs-cafe-table-ne", "room": "cafeteria", "kind": "dining-table", "shape": "circle", "x": 39.6, "y": 6.1, "r": 0.62, "blocksVision": false },
+    { "id": "obs-cafe-table-sw", "room": "cafeteria", "kind": "dining-table", "shape": "circle", "x": 32.1, "y": 12.9, "r": 0.62, "blocksVision": false },
+    { "id": "obs-cafe-table-se", "room": "cafeteria", "kind": "dining-table", "shape": "circle", "x": 39.2, "y": 12.8, "r": 0.62, "blocksVision": false },
+    { "id": "obs-cafe-vending", "room": "cafeteria", "kind": "counter", "shape": "rect", "x": 35.1, "y": 4.0, "w": 2.3, "h": 0.55, "blocksVision": false },
+    { "id": "obs-cafe-chute", "room": "cafeteria", "kind": "counter", "shape": "rect", "x": 40.3, "y": 4.0, "w": 1.2, "h": 0.55, "blocksVision": false },
+
+    { "id": "obs-medbay-beds", "room": "medbay", "kind": "bed", "shape": "rect", "x": 26.6, "y": 13.0, "w": 1.25, "h": 3.4, "blocksVision": false },
+    { "id": "obs-medbay-analyzer", "room": "medbay", "kind": "analyzer", "shape": "rect", "x": 26.1, "y": 17.7, "w": 1.7, "h": 1.1, "blocksVision": false },
+
+    { "id": "obs-upper-engine-core", "room": "upper-engine", "kind": "engine-core", "shape": "rect", "x": 6.15, "y": 5.7, "w": 2.55, "h": 4.5, "blocksVision": true },
+    { "id": "obs-upper-engine-console", "room": "upper-engine", "kind": "counter", "shape": "rect", "x": 11.4, "y": 4.0, "w": 1.6, "h": 0.65, "blocksVision": false },
+    { "id": "obs-upper-engine-drums", "room": "upper-engine", "kind": "drum", "shape": "rect", "x": 13.7, "y": 4.05, "w": 1.15, "h": 1.0, "blocksVision": false },
+
+    { "id": "obs-reactor-core", "room": "reactor", "kind": "reactor-core", "shape": "rect", "x": 1.0, "y": 18.6, "w": 1.95, "h": 5.8, "blocksVision": true },
+    { "id": "obs-reactor-pedestal", "room": "reactor", "kind": "counter", "shape": "rect", "x": 2.95, "y": 20.85, "w": 0.55, "h": 1.3, "blocksVision": false },
+
+    { "id": "obs-security-desk", "room": "security", "kind": "desk", "shape": "rect", "x": 15.2, "y": 17.05, "w": 3.6, "h": 0.95, "blocksVision": false },
+    { "id": "obs-security-rack", "room": "security", "kind": "server-rack", "shape": "rect", "x": 18.9, "y": 19.8, "w": 0.95, "h": 2.6, "blocksVision": true },
+    { "id": "obs-security-panel", "room": "security", "kind": "counter", "shape": "rect", "x": 16.9, "y": 24.35, "w": 1.3, "h": 0.6, "blocksVision": false },
+
+    { "id": "obs-lower-engine-core", "room": "lower-engine", "kind": "engine-core", "shape": "rect", "x": 6.15, "y": 32.8, "w": 2.55, "h": 4.5, "blocksVision": true },
+    { "id": "obs-lower-engine-console", "room": "lower-engine", "kind": "counter", "shape": "rect", "x": 11.4, "y": 38.35, "w": 1.6, "h": 0.65, "blocksVision": false },
+    { "id": "obs-lower-engine-drums", "room": "lower-engine", "kind": "drum", "shape": "rect", "x": 13.7, "y": 30.1, "w": 1.15, "h": 1.0, "blocksVision": false },
+
+    { "id": "obs-elec-generator", "room": "electrical", "kind": "generator", "shape": "rect", "x": 24.3, "y": 28.5, "w": 2.4, "h": 2.0, "blocksVision": true },
+    { "id": "obs-elec-breaker", "room": "electrical", "kind": "counter", "shape": "rect", "x": 22.05, "y": 28.5, "w": 0.55, "h": 1.5, "blocksVision": false },
+    { "id": "obs-elec-distributor", "room": "electrical", "kind": "counter", "shape": "rect", "x": 26.8, "y": 26.05, "w": 1.5, "h": 0.6, "blocksVision": false },
+
+    { "id": "obs-storage-center-crates", "room": "storage", "kind": "crate", "shape": "rect", "x": 34.7, "y": 32.3, "w": 2.6, "h": 2.1, "blocksVision": true },
+    { "id": "obs-storage-nw-crates", "room": "storage", "kind": "crate", "shape": "rect", "x": 31.2, "y": 29.2, "w": 1.6, "h": 1.4, "blocksVision": true },
+    { "id": "obs-storage-ne-pallet", "room": "storage", "kind": "crate", "shape": "rect", "x": 38.8, "y": 29.2, "w": 1.8, "h": 1.3, "blocksVision": true },
+    { "id": "obs-storage-fuel-drums", "room": "storage", "kind": "drum", "shape": "rect", "x": 31.6, "y": 38.1, "w": 2.2, "h": 0.85, "blocksVision": false },
+    { "id": "obs-storage-chute", "room": "storage", "kind": "counter", "shape": "rect", "x": 39.0, "y": 38.4, "w": 1.5, "h": 0.55, "blocksVision": false },
+
+    { "id": "obs-admin-table", "room": "admin", "kind": "admin-table", "shape": "rect", "x": 42.3, "y": 21.75, "w": 2.1, "h": 1.5, "blocksVision": false },
+    { "id": "obs-admin-files", "room": "admin", "kind": "counter", "shape": "rect", "x": 41.2, "y": 19.05, "w": 2.0, "h": 0.65, "blocksVision": false },
+    { "id": "obs-admin-card-desk", "room": "admin", "kind": "counter", "shape": "rect", "x": 46.25, "y": 21.4, "w": 0.7, "h": 2.2, "blocksVision": false },
+
+    { "id": "obs-weapons-gunner", "room": "weapons", "kind": "gunner-station", "shape": "circle", "x": 59.3, "y": 8.0, "r": 0.85, "blocksVision": false },
+    { "id": "obs-weapons-capacitor", "room": "weapons", "kind": "capacitor", "shape": "rect", "x": 53.2, "y": 10.6, "w": 1.35, "h": 1.25, "blocksVision": false },
+
+    { "id": "obs-o2-scrubbers", "room": "o2", "kind": "scrubber", "shape": "rect", "x": 49.3, "y": 15.05, "w": 2.2, "h": 0.95, "blocksVision": false },
+    { "id": "obs-o2-fan", "room": "o2", "kind": "scrubber", "shape": "circle", "x": 53.0, "y": 15.7, "r": 0.55, "blocksVision": false },
+    { "id": "obs-o2-filter", "room": "o2", "kind": "counter", "shape": "rect", "x": 49.05, "y": 17.4, "w": 0.65, "h": 1.6, "blocksVision": false },
+
+    { "id": "obs-nav-helm", "room": "navigation", "kind": "helm", "shape": "rect", "x": 65.8, "y": 17.5, "w": 1.15, "h": 5.0, "blocksVision": false },
+    { "id": "obs-nav-seat-n", "room": "navigation", "kind": "seat", "shape": "circle", "x": 64.9, "y": 18.3, "r": 0.38, "blocksVision": false },
+    { "id": "obs-nav-seat-s", "room": "navigation", "kind": "seat", "shape": "circle", "x": 64.9, "y": 21.7, "r": 0.38, "blocksVision": false },
+
+    { "id": "obs-shields-core", "room": "shields", "kind": "shields-core", "shape": "circle", "x": 58.9, "y": 33.0, "r": 0.95, "blocksVision": false },
+    { "id": "obs-shields-caps", "room": "shields", "kind": "capacitor", "shape": "rect", "x": 54.4, "y": 36.15, "w": 2.1, "h": 0.8, "blocksVision": false },
+
+    { "id": "obs-comms-rack", "room": "communications", "kind": "desk", "shape": "rect", "x": 45.4, "y": 43.05, "w": 4.2, "h": 0.9, "blocksVision": false },
+    { "id": "obs-comms-stool", "room": "communications", "kind": "seat", "shape": "circle", "x": 44.75, "y": 42.3, "r": 0.4, "blocksVision": false }
+  ],
   "tasks": [
     {
       "id": "cafeteria-wires",
-      "name": "Fix Cafeteria wiring",
+      "name": "Empty Cafeteria chute",
       "room": "cafeteria",
-      "type": "wires",
-      "x": 32.5,
-      "y": 5.5
+      "type": "chute",
+      "x": 40.9,
+      "y": 5.05
     },
     {
       "id": "medbay-scan",
       "name": "Submit MedBay scan",
       "room": "medbay",
       "type": "scan",
-      "x": 25,
-      "y": 15.5
+      "x": 24.4,
+      "y": 15.6
     },
     {
       "id": "upper-engine-align",
       "name": "Align Upper Engine",
       "room": "upper-engine",
       "type": "engine",
-      "x": 10.5,
-      "y": 6.5
+      "pairGroup": "engines",
+      "x": 12.2,
+      "y": 5.2
     },
     {
       "id": "reactor-keypad",
       "name": "Start Reactor sequence",
       "room": "reactor",
       "type": "sequence",
-      "x": 4.8,
+      "x": 4.1,
       "y": 21.5
     },
     {
       "id": "security-download",
-      "name": "Upload Security logs",
+      "name": "Download Security telemetry",
       "room": "security",
       "type": "download",
-      "x": 17.5,
-      "y": 19
+      "pairGroup": "data-link",
+      "x": 17.55,
+      "y": 23.8
     },
     {
       "id": "lower-engine-wires",
       "name": "Align Lower Engine",
       "room": "lower-engine",
       "type": "engine",
-      "x": 10.5,
-      "y": 36.5
+      "pairGroup": "engines",
+      "x": 12.2,
+      "y": 37.8
     },
     {
       "id": "electrical-panel",
-      "name": "Fix Electrical wiring",
+      "name": "Calibrate Electrical distributor",
       "room": "electrical",
-      "type": "wires",
-      "x": 24.5,
-      "y": 27.5
+      "type": "calibrate",
+      "x": 27.55,
+      "y": 27.2
     },
     {
       "id": "storage-card",
-      "name": "Inspect Storage cargo",
+      "name": "Fuel Storage canister",
       "room": "storage",
-      "type": "card",
-      "x": 36,
-      "y": 36.5
+      "type": "fuel",
+      "x": 34.3,
+      "y": 38.1
     },
     {
       "id": "admin-card",
       "name": "Swipe Admin card",
       "room": "admin",
       "type": "card",
-      "x": 44.5,
-      "y": 21.5
+      "x": 45.65,
+      "y": 22.5
     },
     {
       "id": "weapons-calibrate",
       "name": "Clear Weapons asteroids",
       "room": "weapons",
-      "type": "calibrate",
-      "x": 57.5,
-      "y": 8
+      "type": "asteroids",
+      "x": 57.9,
+      "y": 8.0
     },
     {
       "id": "o2-sequence",
       "name": "Clean O2 filter",
       "room": "o2",
-      "type": "sequence",
-      "x": 51,
-      "y": 17.5
+      "type": "o2filter",
+      "x": 50.25,
+      "y": 18.2
     },
     {
       "id": "navigation-download",
       "name": "Chart Navigation course",
       "room": "navigation",
-      "type": "download",
-      "x": 65,
-      "y": 20
+      "type": "chart",
+      "x": 65.1,
+      "y": 20.0
     },
     {
       "id": "shields-wires",
       "name": "Prime Shields grid",
       "room": "shields",
-      "type": "wires",
-      "x": 57.5,
-      "y": 31.5
+      "type": "shields",
+      "x": 57.45,
+      "y": 33.0
     },
     {
       "id": "comms-download",
-      "name": "Download Comms log",
+      "name": "Upload Comms telemetry",
       "room": "communications",
-      "type": "download",
+      "type": "comms",
+      "pairGroup": "data-link",
       "x": 47.5,
-      "y": 42
+      "y": 42.3
     }
   ],
   "vents": [
     {
       "id": "vent-upper-engine",
       "room": "upper-engine",
-      "x": 7.5,
-      "y": 11.5,
+      "x": 7.2,
+      "y": 11.9,
       "links": ["vent-reactor-north"]
     },
     {
       "id": "vent-reactor-north",
       "room": "reactor",
-      "x": 2.5,
-      "y": 18.5,
+      "x": 2.0,
+      "y": 17.8,
       "links": ["vent-upper-engine"]
     },
     {
       "id": "vent-reactor-south",
       "room": "reactor",
-      "x": 2.5,
-      "y": 24.5,
+      "x": 2.0,
+      "y": 25.2,
       "links": ["vent-lower-engine"]
     },
     {
       "id": "vent-lower-engine",
       "room": "lower-engine",
-      "x": 7.5,
-      "y": 31.5,
+      "x": 7.2,
+      "y": 31.1,
       "links": ["vent-reactor-south"]
     },
     {
       "id": "vent-medbay",
       "room": "medbay",
-      "x": 23.5,
-      "y": 17.5,
+      "x": 23.0,
+      "y": 17.9,
       "links": ["vent-security", "vent-electrical"]
     },
     {
       "id": "vent-security",
       "room": "security",
-      "x": 15.5,
-      "y": 23.5,
+      "x": 15.1,
+      "y": 23.9,
       "links": ["vent-medbay", "vent-electrical"]
     },
     {
       "id": "vent-electrical",
       "room": "electrical",
-      "x": 23.5,
-      "y": 27.5,
+      "x": 23.0,
+      "y": 27.0,
       "links": ["vent-medbay", "vent-security"]
     },
     {
       "id": "vent-cafeteria",
       "room": "cafeteria",
-      "x": 40.5,
-      "y": 13.5,
+      "x": 40.9,
+      "y": 13.9,
       "links": ["vent-admin", "vent-o2"]
     },
     {
       "id": "vent-admin",
       "room": "admin",
-      "x": 41.5,
-      "y": 24.5,
+      "x": 41.2,
+      "y": 24.9,
       "links": ["vent-cafeteria", "vent-o2"]
     },
     {
       "id": "vent-o2",
       "room": "o2",
-      "x": 52.5,
-      "y": 19.5,
+      "x": 52.6,
+      "y": 19.9,
       "links": ["vent-cafeteria", "vent-admin"]
     },
     {
       "id": "vent-weapons",
       "room": "weapons",
-      "x": 59.5,
-      "y": 5.5,
+      "x": 59.8,
+      "y": 5.1,
       "links": ["vent-nav-north"]
     },
     {
       "id": "vent-nav-north",
       "room": "navigation",
-      "x": 64.5,
-      "y": 17.5,
+      "x": 63.3,
+      "y": 17.1,
       "links": ["vent-weapons"]
     },
     {
       "id": "vent-shields",
       "room": "shields",
-      "x": 59.5,
-      "y": 35.5,
+      "x": 59.8,
+      "y": 35.7,
       "links": ["vent-nav-south"]
     },
     {
       "id": "vent-nav-south",
       "room": "navigation",
-      "x": 64.5,
-      "y": 22.5,
+      "x": 63.3,
+      "y": 22.9,
       "links": ["vent-shields"]
     }
   ]

@@ -24,7 +24,7 @@ import {
 } from './rules';
 import { DEFAULT_SETTINGS, PLAYER_COLORS } from './defaults';
 import { createDemoBots } from './demoBots';
-import { isWalkable, STATION_MAP } from './map';
+import { isTileWalkable, isWalkable, lineVisible, STATION_MAP } from './map';
 import type { PlayerState } from './types';
 
 const roster = ['a', 'b', 'c', 'd'].map((id) => ({ id, name: id.toUpperCase(), color: '#f06b55' }));
@@ -53,9 +53,42 @@ describe('14-room Skeld station map and role assignment', () => {
     expect(STATION_MAP.tasks.find((task) => task.id === 'medbay-scan')?.type).toBe('scan');
     expect(STATION_MAP.tasks.find((task) => task.id === 'upper-engine-align')?.type).toBe('engine');
     expect(STATION_MAP.tasks.find((task) => task.id === 'lower-engine-wires')?.type).toBe('engine');
+    expect(STATION_MAP.tasks.find((task) => task.id === 'cafeteria-wires')?.type).toBe('chute');
+    expect(STATION_MAP.tasks.find((task) => task.id === 'weapons-calibrate')?.type).toBe('asteroids');
+    expect(STATION_MAP.tasks.find((task) => task.id === 'shields-wires')?.type).toBe('shields');
+    expect(STATION_MAP.tasks.find((task) => task.id === 'navigation-download')?.type).toBe('chart');
+    expect(STATION_MAP.tasks.find((task) => task.id === 'o2-sequence')?.type).toBe('o2filter');
     expect(STATION_MAP.cameras).toHaveLength(4);
     expect(STATION_MAP.securityTerminal?.room).toBe('security');
     expect(STATION_MAP.adminTable?.room).toBe('admin');
+  });
+
+  it('assigns paired tasks together and matches tasksTotal to assigned crew tasks', () => {
+    for (let seed = 0; seed < 10; seed += 1) {
+      let s = seed + 1;
+      const seededRandom = () => {
+        s = (s * 48271) % 2147483647;
+        return s / 2147483647;
+      };
+      const state = createGameState(
+        'a',
+        roster,
+        { ...DEFAULT_SETTINGS, taskCount: 6 },
+        seededRandom,
+        { a: 'impostor', b: 'crew', c: 'crew', d: 'crew' },
+      );
+      const crew = Object.values(state.players).filter((p) => p.role === 'crew');
+      const expectedTotal = crew.reduce((sum, p) => sum + p.assignedTasks.length, 0);
+      expect(state.tasksTotal).toBe(expectedTotal);
+      for (const member of crew) {
+        const hasUpper = member.assignedTasks.includes('upper-engine-align');
+        const hasLower = member.assignedTasks.includes('lower-engine-wires');
+        expect(hasUpper).toBe(hasLower);
+        const hasSec = member.assignedTasks.includes('security-download');
+        const hasComms = member.assignedTasks.includes('comms-download');
+        expect(hasSec).toBe(hasComms);
+      }
+    }
   });
 
   it('assigns the requested number of impostors deterministically and respects forced roles', () => {
@@ -89,26 +122,136 @@ describe('authoritative movement, kill, and timed two-step vent rules', () => {
   const forcedPlayers = Object.values(state.players) as PlayerState[];
   forcedPlayers[0]!.role = 'impostor';
   forcedPlayers[1]!.role = 'crew';
-  forcedPlayers[0]!.position = { x: 240, y: 300 };
-  forcedPlayers[1]!.position = { x: 260, y: 300 };
+  forcedPlayers[0]!.position = { x: 336, y: 288 };
+  forcedPlayers[1]!.position = { x: 356, y: 288 };
 
-  it('rejects movement beyond speed and through walls', () => {
-    expect(movePlayer(state, 'a', { x: 900, y: 300 }, 100, 1_000)).toBe(false);
-    expect(movePlayer(state, 'a', { x: 245, y: 300 }, 100, 1_000)).toBe(true);
-    expect(movePlayer(state, 'a', { x: 250, y: 450 }, 100, 1_100)).toBe(false);
+  it('rejects movement beyond speed, through walls, and through room obstacle hitboxes', () => {
+    const tile = STATION_MAP.tileSize;
+    expect(movePlayer(state, 'a', { x: 900, y: 288 }, 100, 1_000)).toBe(false);
+    expect(movePlayer(state, 'a', { x: 341, y: 288 }, 100, 1_000)).toBe(true);
+    expect(movePlayer(state, 'a', { x: 346, y: 450 }, 100, 1_100)).toBe(false);
     expect(isWalkable(STATION_MAP, 400, 560)).toBe(false);
+    // Cafeteria emergency table & Electrical generator are solid obstacles
+    expect(isWalkable(STATION_MAP, 36 * tile, 9.5 * tile)).toBe(false);
+    expect(isWalkable(STATION_MAP, 25.5 * tile, 29.5 * tile)).toBe(false);
+    // MedBay scan pad and vents remain smoothly walkable
+    const scanTask = STATION_MAP.tasks.find((t) => t.id === 'medbay-scan')!;
+    expect(isWalkable(STATION_MAP, scanTask.x * tile, scanTask.y * tile)).toBe(true);
     // Cafeteria north wall starts at y=4 tiles (128px); character sprite requires 15px clearance
-    expect(isWalkable(STATION_MAP, 36 * STATION_MAP.tileSize, 4 * STATION_MAP.tileSize + 6)).toBe(
+    expect(isWalkable(STATION_MAP, 33.8 * STATION_MAP.tileSize, 4 * STATION_MAP.tileSize + 6)).toBe(
       false,
     );
-    expect(isWalkable(STATION_MAP, 36 * STATION_MAP.tileSize, 4 * STATION_MAP.tileSize + 18)).toBe(
+    expect(isWalkable(STATION_MAP, 33.8 * STATION_MAP.tileSize, 4 * STATION_MAP.tileSize + 18)).toBe(
       true,
     );
   });
 
+  it('keeps all spawns, doorways, tasks, vents, and stations reachable without blocking walkways', () => {
+    const tile = STATION_MAP.tileSize;
+    for (const spawn of STATION_MAP.cafeteriaSpawns) {
+      expect(isWalkable(STATION_MAP, spawn.x * tile, spawn.y * tile)).toBe(true);
+    }
+
+    const w = STATION_MAP.width;
+    const h = STATION_MAP.height;
+    const startTx = Math.floor(STATION_MAP.cafeteriaSpawns[0]!.x);
+    const startTy = Math.floor(STATION_MAP.cafeteriaSpawns[0]!.y);
+    const visited = new Uint8Array(w * h);
+    const queue: number[] = [startTy * w + startTx];
+    visited[startTy * w + startTx] = 1;
+
+    for (let head = 0; head < queue.length; head += 1) {
+      const idx = queue[head]!;
+      const cx = idx % w;
+      const cy = Math.floor(idx / w);
+      for (const [dx, dy] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ] as const) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+        const nIdx = ny * w + nx;
+        if (visited[nIdx]) continue;
+        if (!isWalkable(STATION_MAP, (nx + 0.5) * tile, (ny + 0.5) * tile)) continue;
+        visited[nIdx] = 1;
+        queue.push(nIdx);
+      }
+    }
+
+    const canReachNear = (ptX: number, ptY: number) => {
+      const baseTx = Math.floor(ptX);
+      const baseTy = Math.floor(ptY);
+      for (let oy = -2; oy <= 2; oy += 1) {
+        for (let ox = -2; ox <= 2; ox += 1) {
+          const tx = baseTx + ox;
+          const ty = baseTy + oy;
+          if (tx >= 0 && ty >= 0 && tx < w && ty < h && visited[ty * w + tx] === 1) return true;
+        }
+      }
+      return false;
+    };
+
+    for (const room of STATION_MAP.rooms) {
+      expect(
+        visited.some((_, idx) => {
+          if (visited[idx] !== 1) return false;
+          const tx = idx % w;
+          const ty = Math.floor(idx / w);
+          return tx >= room.x && tx < room.x + room.w && ty >= room.y && ty < room.y + room.h;
+        }),
+      ).toBe(true);
+    }
+    for (const task of STATION_MAP.tasks) {
+      expect(canReachNear(task.x, task.y)).toBe(true);
+    }
+    for (const vent of STATION_MAP.vents) {
+      expect(canReachNear(vent.x, vent.y)).toBe(true);
+    }
+    expect(canReachNear(STATION_MAP.powerSwitch.x, STATION_MAP.powerSwitch.y)).toBe(true);
+    expect(canReachNear(STATION_MAP.securityTerminal!.x, STATION_MAP.securityTerminal!.y)).toBe(
+      true,
+    );
+    expect(canReachNear(STATION_MAP.adminTable!.x, STATION_MAP.adminTable!.y)).toBe(true);
+  });
+
+  it('blocks line-of-sight on tall dividers while keeping tables see-through', () => {
+    const tile = STATION_MAP.tileSize;
+    expect(
+      lineVisible(
+        STATION_MAP,
+        { x: 25.5 * tile, y: 31.8 * tile },
+        { x: 25.5 * tile, y: 27.2 * tile },
+      ),
+    ).toBe(false);
+    expect(
+      lineVisible(
+        STATION_MAP,
+        { x: 36.0 * tile, y: 31.2 * tile },
+        { x: 36.0 * tile, y: 35.8 * tile },
+      ),
+    ).toBe(false);
+    expect(
+      lineVisible(
+        STATION_MAP,
+        { x: 33.4 * tile, y: 9.5 * tile },
+        { x: 38.6 * tile, y: 9.5 * tile },
+      ),
+    ).toBe(true);
+    expect(
+      lineVisible(
+        STATION_MAP,
+        { x: 41.4 * tile, y: 22.5 * tile },
+        { x: 45.2 * tile, y: 22.5 * tile },
+      ),
+    ).toBe(true);
+  });
+
   it('requires range and cooldown and creates a body on a valid kill', () => {
-    forcedPlayers[0]!.position = { x: 240, y: 300 };
-    forcedPlayers[1]!.position = { x: 260, y: 300 };
+    forcedPlayers[0]!.position = { x: 336, y: 288 };
+    forcedPlayers[1]!.position = { x: 356, y: 288 };
     expect(attemptKill(state, 'a', 'b', 500)).toBe(false);
     expect(attemptKill(state, 'a', 'b', 25_000)).toBe(true);
     expect(forcedPlayers[1]!.alive).toBe(false);
@@ -214,7 +357,7 @@ describe('meeting votes, continuation, and win conditions', () => {
     expect(startMeeting(state, crew.id, 'emergency', 100)).toBe(false);
 
     crew.position = {
-      x: STATION_MAP.emergencyButton.x * STATION_MAP.tileSize,
+      x: 34.0 * STATION_MAP.tileSize,
       y: STATION_MAP.emergencyButton.y * STATION_MAP.tileSize,
     };
     state.sabotageActive = true;
@@ -250,7 +393,7 @@ describe('meeting votes, continuation, and win conditions', () => {
     expect(completeTask(state, crew.id, taskId)).toBe(false);
   });
 
-  it('tracks Admin room counts anonymously and exposes 4 hallway Security Camera feeds', () => {
+  it('tracks Admin room counts anonymously and exposes 4 wall-mounted hallway Security Camera feeds', () => {
     const state = createGameState('a', roster, DEFAULT_SETTINGS, () => 0.1, {
       a: 'impostor',
       b: 'crew',
@@ -258,15 +401,21 @@ describe('meeting votes, continuation, and win conditions', () => {
       d: 'crew',
     });
     const tile = STATION_MAP.tileSize;
-    // Place 'a' in Admin vent, 'b' at Admin table, 'c' on MedBay hallway camera, 'd' in Security terminal
-    state.players.a!.position = { x: 41.5 * tile, y: 24.5 * tile };
+    const adminVent = STATION_MAP.vents.find((v) => v.id === 'vent-admin')!;
+    // Place 'a' in Admin vent, 'b' beside Admin table, 'c' on MedBay hallway, 'd' in front of Security terminal
+    state.players.a!.position = { x: adminVent.x * tile, y: adminVent.y * tile };
     state.players.a!.ventId = 'vent-admin';
-    state.players.b!.position = { x: 43.2 * tile, y: 22.5 * tile };
+    state.players.b!.position = { x: 41.6 * tile, y: 22.5 * tile };
     state.players.c!.position = { x: 24.5 * tile, y: 8.5 * tile }; // Corridor (should not appear on Admin)
-    state.players.d!.position = { x: 16.9 * tile, y: 18.4 * tile };
+    state.players.d!.position = { x: 17.0 * tile, y: 18.65 * tile };
 
     expect(nearAdminTable(state.players.b!.position)).toBe(true);
     expect(nearSecurityTerminal(state.players.d!.position)).toBe(true);
+
+    for (const cam of STATION_MAP.cameras ?? []) {
+      expect(isTileWalkable(STATION_MAP, cam.x, cam.y)).toBe(true);
+      expect(Math.hypot(cam.mountX - cam.x, cam.mountY - cam.y)).toBeGreaterThan(0.25);
+    }
 
     const adminCounts = computeAdminRoomCounts(state);
     expect(adminCounts.admin).toBe(2); // includes vented impostor + crew at Admin table

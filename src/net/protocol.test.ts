@@ -234,4 +234,42 @@ describe('host migration and GameHost handoff', () => {
     expect(inputsMap.get('p1')).toEqual({ dx: 0, dy: 0, seq: 2 });
     expect(latestInput).toEqual({ x: 0, y: 0 });
   });
+
+  it('delivers killEvent snapshots only to the killer and victim, never bystanders', () => {
+    const snapshots = new Map<string, Extract<import('./protocol').ServerMessage, { type: 'snapshot' }>>();
+    const host = new GameHost(
+      'p1',
+      () => roster,
+      (msg, target) => {
+        if (msg.type === 'snapshot' && target) {
+          expect(isServerMessage(msg)).toBe(true);
+          snapshots.set(target, msg);
+        }
+      },
+      () => DEFAULT_SETTINGS,
+    );
+    host.onSnapshot((msg) => {
+      if (msg.type === 'snapshot') {
+        expect(isServerMessage(msg)).toBe(true);
+        snapshots.set('p1', msg);
+      }
+    });
+
+    host.start(1000, {
+      p1: 'impostor',
+      p2: 'crew',
+      p3: 'crew',
+      p4: 'crew',
+    });
+    const state = host.getState()!;
+    state.players.p2!.position = { ...state.players.p1!.position };
+    host.receive('p1', { type: 'action', action: 'kill', target: 'p2' }, 25_000);
+    host.stop();
+
+    expect(snapshots.get('p1')?.matchId).toBe(state.matchId);
+    expect(snapshots.get('p1')?.killEvent).toMatchObject({ killerId: 'p1', victimId: 'p2' });
+    expect(snapshots.get('p2')?.killEvent).toMatchObject({ killerId: 'p1', victimId: 'p2' });
+    expect(snapshots.get('p3')?.killEvent).toBeUndefined();
+    expect(snapshots.get('p4')?.killEvent).toBeUndefined();
+  });
 });

@@ -137,6 +137,7 @@ export class GameHost {
       Math.random,
       forcedRoles,
     );
+    this.state.matchId = `match-${now}-${Math.floor(Math.random() * 1e6).toString(36)}`;
     const initialDelay = Math.max(0, (settings.killCooldown - 10) * 1000);
     for (const player of Object.values(this.state.players)) {
       if (player.role === 'impostor') {
@@ -547,9 +548,17 @@ export class GameHost {
       const currentRoom = roomAt(STATION_MAP, me.position)?.name ?? 'Corridor';
       const selfInput = this.inputs.get(id);
 
+      const activeKillEvent =
+        state.lastKill &&
+        now - state.lastKill.at <= 2_600 &&
+        (id === state.lastKill.killerId || id === state.lastKill.victimId)
+          ? state.lastKill
+          : undefined;
+
       const message: ServerMessage = {
         type: 'snapshot',
         version: state.version,
+        matchId: state.matchId,
         phase: state.phase,
         selfId: id,
         players: visible,
@@ -585,6 +594,7 @@ export class GameHost {
         winner: state.winner,
         message: state.message,
         camsActive,
+        ...(activeKillEvent ? { killEvent: activeKillEvent } : {}),
         ...(this.activeMonitors.get(id) === 'cams' && sharedCamFeeds ? { camFeeds: sharedCamFeeds } : {}),
         ...(this.activeMonitors.get(id) === 'admin' && sharedAdminCounts
           ? { adminCounts: sharedAdminCounts }

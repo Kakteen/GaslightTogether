@@ -17,7 +17,6 @@ export const SIGNALING_RELAYS: string[] = [
   'wss://relay.primal.net',
   'wss://relay.snort.social',
   'wss://relay.nostr.net',
-  'wss://nostr-pub.wellorder.net',
   'wss://relay.ditto.pub',
   'wss://bucket.coracle.social',
   'wss://yabu.me',

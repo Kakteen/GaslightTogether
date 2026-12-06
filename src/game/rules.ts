@@ -18,6 +18,35 @@ export function assignRoles<T>(
   return players.map((player) => ({ player, role: bad.has(player) ? 'impostor' : 'crew' }));
 }
 
+function pickAssignedTasks(taskCount: number, random: () => number): string[] {
+  const shuffled = [...STATION_MAP.tasks];
+  for (let i = shuffled.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(random() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j]!, shuffled[i]!];
+  }
+  const selected: string[] = [];
+  const pickedSet = new Set<string>();
+  for (const candidate of shuffled) {
+    if (selected.length >= taskCount) break;
+    if (pickedSet.has(candidate.id)) continue;
+    if (candidate.pairGroup) {
+      const groupMembers = STATION_MAP.tasks.filter(
+        (entry) => entry.pairGroup === candidate.pairGroup && !pickedSet.has(entry.id),
+      );
+      if (selected.length + groupMembers.length <= taskCount) {
+        for (const member of groupMembers) {
+          selected.push(member.id);
+          pickedSet.add(member.id);
+        }
+      }
+    } else {
+      selected.push(candidate.id);
+      pickedSet.add(candidate.id);
+    }
+  }
+  return selected;
+}
+
 export function createGameState(
   hostId: string,
   players: Array<Pick<PlayerState, 'id' | 'name' | 'color'>>,
@@ -35,11 +64,6 @@ export function createGameState(
   const spawnTiles = STATION_MAP.cafeteriaSpawns;
   const crew = Object.fromEntries(
     roster.map(({ player, role }, index) => {
-      const shuffledTasks = [...STATION_MAP.tasks];
-      for (let i = shuffledTasks.length - 1; i > 0; i -= 1) {
-        const j = Math.floor(random() * (i + 1));
-        [shuffledTasks[i], shuffledTasks[j]] = [shuffledTasks[j]!, shuffledTasks[i]!];
-      }
       const spawn = spawnTiles[index % spawnTiles.length]!;
       return [
         player.id,
@@ -54,8 +78,7 @@ export function createGameState(
           alive: true,
           ready: true,
           completedTasks: [],
-          assignedTasks:
-            role === 'crew' ? shuffledTasks.slice(0, taskCount).map((task) => task.id) : [],
+          assignedTasks: role === 'crew' ? pickAssignedTasks(taskCount, random) : [],
           emergencyUses: 1,
           lastActionAt: 0,
           lastVentAt: 0,
@@ -66,18 +89,24 @@ export function createGameState(
       ];
     }),
   ) as Record<string, PlayerState>;
+  const tasksTotal = Object.values(crew).reduce(
+    (sum, member) => sum + (member.role === 'crew' ? member.assignedTasks.length : 0),
+    0,
+  );
   return {
     version: 1,
+    matchId: `match-${Math.floor(random() * 1e9).toString(36)}`,
     phase: 'playing',
     hostId,
     players: crew,
     bodies: [],
-    tasksTotal: taskCount * roster.filter(({ role }) => role === 'crew').length,
+    tasksTotal,
     settings,
     meeting: null,
     completedTasks: [],
     sabotageActive: false,
     sabotageCooldownEndsAt: 0,
+    lastKill: null,
     winner: null,
     message: 'Complete your station tasks and watch for impostors.',
   };
@@ -134,6 +163,16 @@ export function attemptKill(
   if (!lineVisible(STATION_MAP, killer.position, target.position)) return false;
   killer.lastActionAt = now;
   target.alive = false;
+  state.lastKill = {
+    id: `${killer.id}-${target.id}-${now}`,
+    killerId: killer.id,
+    killerName: killer.name,
+    killerColor: killer.color,
+    victimId: target.id,
+    victimName: target.name,
+    victimColor: target.color,
+    at: now,
+  };
   state.bodies.push({
     id: target.id,
     color: target.color,
@@ -158,7 +197,11 @@ export function completeTask(state: GameState, playerId: string, taskId: string)
   )
     return false;
   const target = { x: task.x * STATION_MAP.tileSize, y: task.y * STATION_MAP.tileSize };
-  if (Math.hypot(player.position.x - target.x, player.position.y - target.y) > 62) return false;
+  if (
+    Math.hypot(player.position.x - target.x, player.position.y - target.y) > 68 ||
+    !lineVisible(STATION_MAP, player.position, target)
+  )
+    return false;
   player.completedTasks.push(taskId);
   state.completedTasks.push(`${playerId}:${taskId}`);
   state.version += 1;
@@ -253,20 +296,25 @@ export function expireVents(state: GameState, now: number): boolean {
 export function nearEmergencyButton(pos: Vec2): boolean {
   const btn = STATION_MAP.emergencyButton;
   return (
-    Math.hypot(pos.x - btn.x * STATION_MAP.tileSize, pos.y - btn.y * STATION_MAP.tileSize) <= 68
+    Math.hypot(pos.x - btn.x * STATION_MAP.tileSize, pos.y - btn.y * STATION_MAP.tileSize) <= 78
   );
 }
 
 export function nearPowerSwitch(pos: Vec2): boolean {
   const sw = STATION_MAP.powerSwitch;
-  return Math.hypot(pos.x - sw.x * STATION_MAP.tileSize, pos.y - sw.y * STATION_MAP.tileSize) <= 68;
+  const swPos = { x: sw.x * STATION_MAP.tileSize, y: sw.y * STATION_MAP.tileSize };
+  return (
+    Math.hypot(pos.x - swPos.x, pos.y - swPos.y) <= 68 && lineVisible(STATION_MAP, pos, swPos)
+  );
 }
 
 export function nearSecurityTerminal(pos: Vec2): boolean {
   const term = STATION_MAP.securityTerminal;
   if (!term) return false;
+  const termPos = { x: term.x * STATION_MAP.tileSize, y: term.y * STATION_MAP.tileSize };
   return (
-    Math.hypot(pos.x - term.x * STATION_MAP.tileSize, pos.y - term.y * STATION_MAP.tileSize) <= 64
+    Math.hypot(pos.x - termPos.x, pos.y - termPos.y) <= 68 &&
+    lineVisible(STATION_MAP, pos, termPos)
   );
 }
 
@@ -274,7 +322,7 @@ export function nearAdminTable(pos: Vec2): boolean {
   const table = STATION_MAP.adminTable;
   if (!table) return false;
   return (
-    Math.hypot(pos.x - table.x * STATION_MAP.tileSize, pos.y - table.y * STATION_MAP.tileSize) <= 72
+    Math.hypot(pos.x - table.x * STATION_MAP.tileSize, pos.y - table.y * STATION_MAP.tileSize) <= 78
   );
 }
 
@@ -496,6 +544,7 @@ export function resumeFromMeeting(state: GameState, now: number): void {
   state.meeting = null;
   state.phase = 'playing';
   state.bodies = [];
+  state.lastKill = null;
   const spawns = STATION_MAP.cafeteriaSpawns;
   let index = 0;
   for (const player of Object.values(state.players)) {

@@ -1,4 +1,12 @@
-import type { ChatChannel, GameSettings, GameState, MeetingOutcome, Role, Vec2 } from '../game/types';
+import type {
+  ChatChannel,
+  GameSettings,
+  GameState,
+  KillEvent,
+  MeetingOutcome,
+  Role,
+  Vec2,
+} from '../game/types';
 
 export type ClientMessage =
   | { type: 'hello'; version: string; name: string; color: string }
@@ -51,6 +59,7 @@ export type ServerMessage =
   | {
       type: 'snapshot';
       version: number;
+      matchId?: string;
       phase: string;
       selfId: string;
       players: VisiblePlayer[];
@@ -75,6 +84,7 @@ export type ServerMessage =
       camsActive?: boolean;
       camFeeds?: CamFeedView[];
       adminCounts?: Record<string, number>;
+      killEvent?: KillEvent | null;
       revealedRoles?: Array<{ id: string; role: Role }>;
     }
   | {
@@ -310,8 +320,24 @@ export function isServerMessage(value: unknown): value is ServerMessage {
         isFinite((input as Record<string, unknown>).x) &&
         isFinite((input as Record<string, unknown>).y),
       );
+      const validKillEvent =
+        m.killEvent === undefined ||
+        m.killEvent === null ||
+        Boolean(
+          m.killEvent &&
+          typeof m.killEvent === 'object' &&
+          isString((m.killEvent as Record<string, unknown>).id) &&
+          isString((m.killEvent as Record<string, unknown>).killerId) &&
+          isString((m.killEvent as Record<string, unknown>).killerName) &&
+          isString((m.killEvent as Record<string, unknown>).killerColor) &&
+          isString((m.killEvent as Record<string, unknown>).victimId) &&
+          isString((m.killEvent as Record<string, unknown>).victimName) &&
+          isString((m.killEvent as Record<string, unknown>).victimColor) &&
+          isFinite((m.killEvent as Record<string, unknown>).at),
+        );
       return (
         isFinite(m.version) &&
+        (m.matchId === undefined || isString(m.matchId)) &&
         isString(m.phase) &&
         isString(m.selfId) &&
         validEntities(m.players) &&
@@ -331,6 +357,7 @@ export function isServerMessage(value: unknown): value is ServerMessage {
         (m.ventId === null || isString(m.ventId)) &&
         isFinite(m.ventTimeLeftMs) &&
         validMeeting &&
+        validKillEvent &&
         (m.winner === null || isString(m.winner)) &&
         isString(m.message)
       );

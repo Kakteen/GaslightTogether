@@ -93,7 +93,33 @@
     <div class="meeting-grid">
       <div class="meeting-ballots">
         {#if meetingInfo.phase === 'reveal'}
-          <div class="reveal-banner">{message}</div>
+          {@const ejectedMember = meetingInfo.ejectedId
+            ? meetingInfo.players.find((p) => p.id === meetingInfo.ejectedId)
+            : null}
+          <div class="reveal-banner ejection-stage">
+            {#if ejectedMember}
+              <div class="ejected-floater">
+                <CrewAvatar
+                  color={ejectedMember.color}
+                  alive={true}
+                  size={36}
+                  ally={meetingInfo.ejectedRole === 'impostor'}
+                />
+              </div>
+            {/if}
+            <div class="ejection-copy">
+              <strong>
+                {#if ejectedMember}
+                  {ejectedMember.name} was {meetingInfo.ejectedRole === 'impostor' ? 'An Impostor' : 'Not An Impostor'}.
+                {:else}
+                  {message}
+                {/if}
+              </strong>
+              {#if ejectedMember}
+                <small>{message}</small>
+              {/if}
+            </div>
+          </div>
         {/if}
 
         <div class="vote-list">
@@ -300,13 +326,33 @@
     gap: 10px;
   }
   .reveal-banner {
-    padding: 10px 14px;
+    padding: 12px 16px;
     border: 1px solid var(--acid);
     border-radius: 10px;
-    background: var(--surface);
+    background: radial-gradient(circle at 20% 50%, #0f1b24 0%, #060a0e 85%);
     font-size: 13px;
     font-weight: 600;
     color: var(--text-strong);
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    overflow: hidden;
+  }
+  .ejected-floater {
+    animation: drift-eject 2.4s ease-in-out infinite alternate;
+  }
+  .ejection-copy {
+    display: grid;
+    gap: 2px;
+  }
+  .ejection-copy small {
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--muted);
+  }
+  @keyframes drift-eject {
+    0% { transform: translateX(0) rotate(-14deg); }
+    100% { transform: translateX(10px) rotate(22deg); }
   }
   .vote-list {
     flex: 1;

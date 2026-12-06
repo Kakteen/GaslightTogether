@@ -1,5 +1,12 @@
 import { Application, Container, Graphics, Text } from 'pixi.js';
-import { isTileWalkable, isWalkable, pixelHeight, pixelWidth, STATION_MAP } from '../game/map';
+import {
+  isTileWalkable,
+  isWalkable,
+  pixelHeight,
+  pixelWidth,
+  rayRectIntersectionDist,
+  STATION_MAP,
+} from '../game/map';
 import type { Vec2 } from '../game/types';
 import { THEMES, type ThemeDefinition } from '../ui/themes';
 
@@ -478,7 +485,13 @@ export class PixiWorld {
           stroke: { color: '#090e13', width: 3 },
         },
       });
-      label.position.set(rx + rw / 2, ry + 12);
+      const labelYOffset =
+        room.id === 'security' || room.id === 'o2'
+          ? 36
+          : room.id === 'cafeteria' || room.id === 'admin'
+            ? 25
+            : 12;
+      label.position.set(rx + rw / 2, ry + labelYOffset);
       label.anchor.set(0.5, 0);
       label.alpha = 0.92;
       this.labelsLayer.addChild(label);
@@ -546,340 +559,356 @@ export class PixiWorld {
 
   private drawRoomProps(tile: number): void {
     const p = this.propsLayer;
+    const obsById = new Map((STATION_MAP.obstacles ?? []).map((o) => [o.id, o]));
+    const rectObs = (id: string) => {
+      const o = obsById.get(id);
+      return o ? { x: o.x * tile, y: o.y * tile, w: (o.w ?? 1) * tile, h: (o.h ?? 1) * tile } : null;
+    };
 
-    // 1. CAFETERIA: Central Emergency Table, Side Dining Tables, Vending/Trash Chute, Wall Wires Box
+    // 1. CAFETERIA: Central Emergency Table, 4 Corner Dining Tables, Vending & NE Trash Chute
     const btnX = STATION_MAP.emergencyButton.x * tile;
     const btnY = STATION_MAP.emergencyButton.y * tile;
-    p.ellipse(btnX, btnY + 7, 58, 50).fill({ color: '#000000', alpha: 0.28 });
+    const cafeCenterR = (obsById.get('obs-cafe-emergency')?.r ?? 1.38) * tile;
+    p.ellipse(btnX, btnY + 6, cafeCenterR + 8, cafeCenterR + 2).fill({ color: '#000000', alpha: 0.28 });
     for (let i = 0; i < 6; i += 1) {
       const ang = (i / 6) * Math.PI * 2 + Math.PI / 6;
-      p.circle(btnX + Math.cos(ang) * 58, btnY + Math.sin(ang) * 54, 10)
+      p.circle(btnX + Math.cos(ang) * (cafeCenterR - 1), btnY + Math.sin(ang) * (cafeCenterR - 1), 8)
         .fill({ color: '#394c57' })
         .stroke({ color: '#0b1014', width: 2 });
     }
-    p.circle(btnX, btnY, 49).fill({ color: '#94a3b8' }).stroke({ color: '#0b1014', width: 3 });
-    p.circle(btnX, btnY, 42).stroke({ color: '#cbd5e1', width: 2, alpha: 0.7 });
-    p.roundRect(btnX - 18, btnY - 18, 36, 36, 8)
+    p.circle(btnX, btnY, cafeCenterR - 2)
+      .fill({ color: '#94a3b8' })
+      .stroke({ color: '#0b1014', width: 3 });
+    p.circle(btnX, btnY, cafeCenterR - 9).stroke({ color: '#cbd5e1', width: 2, alpha: 0.7 });
+    p.roundRect(btnX - 16, btnY - 16, 32, 32, 7)
       .fill({ color: '#1e293b' })
       .stroke({ color: '#0b1014', width: 2 });
-    p.circle(btnX, btnY, 12).fill({ color: '#e63946' }).stroke({ color: '#ffd6d9', width: 2 });
+    p.circle(btnX, btnY, 10).fill({ color: '#e63946' }).stroke({ color: '#ffd6d9', width: 2 });
 
-    // Three circular Skeld dining tables in Cafeteria corners
-    for (const table of [
-      { x: 31.6, y: 12.9 },
-      { x: 39.8, y: 5.9 },
-      { x: 31.6, y: 6.9 },
+    // 4 symmetric circular dining tables in Cafeteria corners
+    for (const id of [
+      'obs-cafe-table-nw',
+      'obs-cafe-table-ne',
+      'obs-cafe-table-sw',
+      'obs-cafe-table-se',
     ]) {
-      const tx = table.x * tile;
-      const ty = table.y * tile;
+      const tbl = obsById.get(id);
+      if (!tbl) continue;
+      const tx = tbl.x * tile;
+      const ty = tbl.y * tile;
+      const tr = (tbl.r ?? 0.62) * tile;
+      p.ellipse(tx, ty + 4, tr + 4, tr).fill({ color: '#000000', alpha: 0.22 });
       for (let s = 0; s < 4; s += 1) {
         const ang = (s * Math.PI) / 2 + Math.PI / 4;
-        p.circle(tx + Math.cos(ang) * 24, ty + Math.sin(ang) * 24, 6.5)
+        p.circle(tx + Math.cos(ang) * (tr - 1), ty + Math.sin(ang) * (tr - 1), 5.5)
           .fill({ color: '#475569' })
-          .stroke({ color: '#0b1014', width: 1.6 });
-      }
-      p.circle(tx, ty, 19).fill({ color: '#9fb0bd' }).stroke({ color: '#0b1014', width: 2.4 });
-      p.roundRect(tx - 9, ty - 6, 8, 6, 1.5).fill({ color: '#cbd5e1' });
-      p.circle(tx + 5, ty + 4, 3.5).fill({ color: '#f97316' });
-    }
-    // Cafeteria north wall Trash Chute & Beverage Dispenser
-    p.roundRect(35.2 * tile, 4.15 * tile, 42, 18, 4)
-      .fill({ color: '#475569' })
-      .stroke({ color: '#0b1014', width: 2 });
-    p.roundRect(37.2 * tile, 4.15 * tile, 44, 18, 4)
-      .fill({ color: '#273847' })
-      .stroke({ color: '#0b1014', width: 2 });
-    p.rect(37.4 * tile, 4.35 * tile, 12, 10).fill({ color: '#38bdf8', alpha: 0.7 });
-    p.rect(38.0 * tile, 4.35 * tile, 12, 10).fill({ color: '#f43f5e', alpha: 0.7 });
-    // Cafeteria wiring wall panel
-    p.roundRect(32.5 * tile - 14, 5.5 * tile - 12, 28, 24, 5)
-      .fill({ color: '#334155' })
-      .stroke({ color: '#0b1014', width: 2 });
-
-    // 2. MEDBAY: 3 Hospital Sick-Beds, Sample Analyzer Rack & Bio-Scanner Pad
-    const med = STATION_MAP.rooms.find((r) => r.id === 'medbay');
-    if (med) {
-      for (let i = 0; i < 3; i += 1) {
-        const bx = (med.x + 0.65 + i * 1.65) * tile;
-        const by = (med.y + 0.9) * tile;
-        p.roundRect(bx, by, 38, 22, 5)
-          .fill({ color: '#e2edf2' })
-          .stroke({ color: '#0b1014', width: 2 });
-        p.roundRect(bx + 3, by + 3, 11, 16, 3).fill({ color: '#7dd3fc', alpha: 0.75 });
-        p.roundRect(bx + 28, by - 8, 10, 8, 2)
-          .fill({ color: '#1e293b' })
           .stroke({ color: '#0b1014', width: 1.5 });
       }
-      // Sample Analyzer cabinet on east wall
-      const sax = (med.x + med.w - 0.85) * tile;
-      const say = (med.y + 4.3) * tile;
-      p.roundRect(sax - 14, say - 22, 26, 44, 5)
+      p.circle(tx, ty, tr - 2).fill({ color: '#9fb0bd' }).stroke({ color: '#0b1014', width: 2.2 });
+      p.roundRect(tx - 8, ty - 5, 7, 5, 1.5).fill({ color: '#cbd5e1' });
+      p.circle(tx + 5, ty + 3, 3).fill({ color: '#f97316' });
+    }
+
+    // Cafeteria north wall beverage dispenser & NE Trash Chute
+    const cafeVend = rectObs('obs-cafe-vending');
+    if (cafeVend) {
+      p.roundRect(cafeVend.x, cafeVend.y, cafeVend.w, cafeVend.h, 4)
+        .fill({ color: '#273847' })
+        .stroke({ color: '#0b1014', width: 2 });
+      p.rect(cafeVend.x + 8, cafeVend.y + 4, 16, 8).fill({ color: '#38bdf8', alpha: 0.78 });
+      p.rect(cafeVend.x + 28, cafeVend.y + 4, 16, 8).fill({ color: '#f43f5e', alpha: 0.78 });
+      p.rect(cafeVend.x + 48, cafeVend.y + 4, 16, 8).fill({ color: '#4ade80', alpha: 0.72 });
+    }
+    const cafeChute = rectObs('obs-cafe-chute');
+    if (cafeChute) {
+      p.roundRect(cafeChute.x, cafeChute.y, cafeChute.w, cafeChute.h, 4)
+        .fill({ color: '#475569' })
+        .stroke({ color: '#0b1014', width: 2 });
+      p.roundRect(cafeChute.x + 5, cafeChute.y + 5, cafeChute.w - 10, cafeChute.h - 8, 2).fill({
+        color: '#1e293b',
+      });
+    }
+
+    // 2. MEDBAY: East Hospital Sick-Beds, SE Sample Analyzer & Walkable Bio-Scanner Floor Pad
+    const medBeds = rectObs('obs-medbay-beds');
+    if (medBeds) {
+      for (let i = 0; i < 3; i += 1) {
+        const bx = medBeds.x + 2;
+        const by = medBeds.y + 4 + i * 35;
+        p.roundRect(bx, by, medBeds.w - 4, 28, 5)
+          .fill({ color: '#e2edf2' })
+          .stroke({ color: '#0b1014', width: 2 });
+        p.roundRect(bx + medBeds.w - 15, by + 4, 9, 20, 3).fill({ color: '#7dd3fc', alpha: 0.8 });
+      }
+    }
+    const analyzer = rectObs('obs-medbay-analyzer');
+    if (analyzer) {
+      p.roundRect(analyzer.x, analyzer.y, analyzer.w, analyzer.h, 5)
         .fill({ color: '#29434d' })
         .stroke({ color: '#0b1014', width: 2.2 });
       for (let v = 0; v < 4; v += 1) {
-        p.circle(sax - 3, say - 12 + v * 8, 3).fill({
+        p.circle(analyzer.x + 11 + v * 11, analyzer.y + analyzer.h / 2, 3.2).fill({
           color: ['#ef4444', '#38bdf8', '#22c55e', '#facc15'][v]!,
         });
       }
-      // MedBay Bio-Scanner octagonal base at (25, 15.5)
-      const mx = 25 * tile;
-      const my = 15.5 * tile;
-      p.roundRect(mx - 30, my - 24, 60, 48, 10)
-        .fill({ color: '#1e323b' })
-        .stroke({ color: '#0b1014', width: 2.5 });
-      p.roundRect(mx - 22, my - 16, 44, 32, 6)
-        .fill({ color: '#0f2229' })
-        .stroke({ color: '#2dd4bf', width: 1.8 });
+    }
+    // Recessed walkable MedBay Bio-Scanner floor pad at (24.4, 15.6)
+    const scanTask = STATION_MAP.tasks.find((t) => t.id === 'medbay-scan');
+    if (scanTask) {
+      const mx = scanTask.x * tile;
+      const my = scanTask.y * tile;
+      p.roundRect(mx - 26, my - 20, 52, 40, 8)
+        .fill({ color: '#13272e' })
+        .stroke({ color: '#2dd4bf', width: 1.8, alpha: 0.8 });
     }
 
-    // 3. UPPER ENGINE & 6. LOWER ENGINE: Heavy Turbine Core, Fuel Pipes & Alignment Terminal
-    for (const id of ['upper-engine', 'lower-engine']) {
-      const eng = STATION_MAP.rooms.find((r) => r.id === id);
-      if (eng) {
-        const ex = (eng.x + 2.3) * tile;
-        const ey = (eng.y + eng.h / 2) * tile;
-        // Cooling fuel pipes extending right into bay
-        p.roundRect(ex + 28, ey - 22, 46, 12, 4)
-          .fill({ color: '#64748b' })
-          .stroke({ color: '#0b1014', width: 2 });
-        p.roundRect(ex + 28, ey + 10, 46, 12, 4)
-          .fill({ color: '#64748b' })
-          .stroke({ color: '#0b1014', width: 2 });
-        // Main heavy engine block
-        p.roundRect(ex - 44, ey - 58, 88, 116, 14)
+    // 3. UPPER & 6. LOWER ENGINE: Heavy West-Bay Turbine Blocks, Wall Consoles & NE Fuel Drums
+    for (const prefix of ['upper-engine', 'lower-engine'] as const) {
+      const core = rectObs(`obs-${prefix}-core`);
+      if (core) {
+        p.roundRect(core.x, core.y, core.w, core.h, 12)
           .fill({ color: '#2b3640' })
           .stroke({ color: '#0b1014', width: 3 });
-        p.roundRect(ex - 34, ey - 48, 68, 96, 10)
+        p.roundRect(core.x + 8, core.y + 8, core.w - 16, core.h - 16, 8)
           .fill({ color: '#182028' })
-          .stroke({ color: '#f59e0b', width: 1.8, alpha: 0.7 });
-        // Auxiliary fuel drums
-        const drumY = id === 'upper-engine' ? (eng.y + 7.2) * tile : (eng.y + 1.4) * tile;
-        p.circle((eng.x + 7.3) * tile, drumY, 12)
+          .stroke({ color: '#f59e0b', width: 1.8, alpha: 0.72 });
+      }
+      const consoleBox = rectObs(`obs-${prefix}-console`);
+      if (consoleBox) {
+        p.roundRect(consoleBox.x, consoleBox.y, consoleBox.w, consoleBox.h, 4)
+          .fill({ color: '#334155' })
+          .stroke({ color: '#0b1014', width: 2 });
+      }
+      const drums = rectObs(`obs-${prefix}-drums`);
+      if (drums) {
+        p.circle(drums.x + 12, drums.y + 13, 10)
           .fill({ color: '#b45309' })
           .stroke({ color: '#0b1014', width: 2 });
-        p.circle((eng.x + 8.1) * tile, drumY + 6, 10)
+        p.circle(drums.x + 26, drums.y + 18, 9)
           .fill({ color: '#d97706' })
           .stroke({ color: '#0b1014', width: 2 });
       }
     }
-    // Engine alignment console housings
-    for (const pos of [
-      { x: 10.5, y: 6.5 },
-      { x: 10.5, y: 36.5 },
-    ]) {
-      p.roundRect(pos.x * tile - 16, pos.y * tile - 12, 32, 24, 5)
-        .fill({ color: '#334155' })
-        .stroke({ color: '#0b1014', width: 2 });
-    }
 
-    // 4. REACTOR: Twin Containment Wall, Floor Conduits & Simon Says Manifold Console
-    const reactor = STATION_MAP.rooms.find((r) => r.id === 'reactor');
-    if (reactor) {
-      const rx = (reactor.x + 1.55) * tile;
-      const ry = (reactor.y + reactor.h / 2) * tile;
-      p.roundRect(rx - 30, ry - 92, 60, 184, 12)
+    // 4. REACTOR: West Containment Manifold Wall, Flush Floor Conduits & Simon Says Panel
+    const rCore = rectObs('obs-reactor-core');
+    const rPedestal = rectObs('obs-reactor-pedestal');
+    if (rCore) {
+      p.roundRect(rCore.x, rCore.y, rCore.w, rCore.h, 10)
         .fill({ color: '#232e38' })
         .stroke({ color: '#0b1014', width: 3 });
-      // Floor power conduits from reactor wall to keypad pedestal at (4.8, 21.5)
-      p.rect(rx + 28, ry - 10, 74, 20)
+      // Flat floor conduits connecting reactor east face cleanly into pedestal
+      p.rect(rCore.x + rCore.w - 4, rCore.y + rCore.h / 2 - 9, 26, 18)
         .fill({ color: '#1e293b' })
-        .stroke({ color: '#38bdf8', width: 1.5, alpha: 0.5 });
-      const kx = 4.8 * tile;
-      const ky = 21.5 * tile;
-      p.roundRect(kx - 18, ky - 22, 36, 44, 7)
-        .fill({ color: '#334155' })
-        .stroke({ color: '#0b1014', width: 2.5 });
+        .stroke({ color: '#38bdf8', width: 1.4, alpha: 0.45 });
     }
-
-    // 5. SECURITY: Surveillance Desk, 4-Monitor Console Bank, Swivel Chair & Server Rack
-    const sec = STATION_MAP.rooms.find((r) => r.id === 'security');
-    if (sec) {
-      const deskX = (sec.x + 1.3) * tile;
-      const deskY = (sec.y + 0.9) * tile;
-      p.roundRect(deskX, deskY, 122, 32, 6)
-        .fill({ color: '#2b3742' })
-        .stroke({ color: '#0b1014', width: 2.4 });
-      // Operator swivel chair
-      p.circle(deskX + 62, deskY + 46, 13)
-        .fill({ color: '#475569' })
-        .stroke({ color: '#0b1014', width: 2 });
-      // Server rack tower on west wall
-      p.roundRect((sec.x + 0.45) * tile, (sec.y + 3.4) * tile, 28, 72, 5)
-        .fill({ color: '#1e293b' })
+    if (rPedestal) {
+      p.roundRect(rPedestal.x, rPedestal.y, rPedestal.w, rPedestal.h, 4)
+        .fill({ color: '#334155' })
         .stroke({ color: '#0b1014', width: 2.2 });
     }
 
-    // 7. ELECTRICAL: High-Voltage Conduit Runs, Breaker Switch Panel, Distributor & Wire Box
+    // 5. SECURITY: North Wall 4-Monitor Desk, East Wall Server Rack & South Telemetry Panel
+    const secDesk = rectObs('obs-security-desk');
+    if (secDesk) {
+      p.roundRect(secDesk.x, secDesk.y, secDesk.w, secDesk.h, 5)
+        .fill({ color: '#2b3742' })
+        .stroke({ color: '#0b1014', width: 2.4 });
+    }
+    const secRack = rectObs('obs-security-rack');
+    if (secRack) {
+      p.roundRect(secRack.x, secRack.y, secRack.w, secRack.h, 5)
+        .fill({ color: '#1e293b' })
+        .stroke({ color: '#0b1014', width: 2.4 });
+    }
+    const secPanel = rectObs('obs-security-panel');
+    if (secPanel) {
+      p.roundRect(secPanel.x, secPanel.y, secPanel.w, secPanel.h, 4)
+        .fill({ color: '#334155' })
+        .stroke({ color: '#0b1014', width: 2 });
+    }
+
+    // 7. ELECTRICAL: Central Tall Generator Island, West Breaker Panel & North Calibrate Rack
     const elec = STATION_MAP.rooms.find((r) => r.id === 'electrical');
     if (elec) {
       const ex = elec.x * tile;
       const ey = elec.y * tile;
-      // Overhead/wall copper & cyan power cables across top bulkhead
-      p.rect(ex + 22, ey + 10, elec.w * tile - 44, 14)
-        .fill({ color: '#293540' })
-        .stroke({ color: '#0b1014', width: 2 });
-      p.moveTo(ex + 26, ey + 15)
-        .lineTo(ex + elec.w * tile - 26, ey + 15)
-        .stroke({ color: '#ef4444', width: 2.5 });
-      p.moveTo(ex + 26, ey + 20)
-        .lineTo(ex + elec.w * tile - 26, ey + 20)
-        .stroke({ color: '#38bdf8', width: 2.5 });
-      // Wire cabinet at (24.5, 27.5)
-      p.roundRect(24.5 * tile - 18, 27.5 * tile - 14, 36, 28, 5)
+      p.moveTo(ex + 18, ey + 7)
+        .lineTo(ex + elec.w * tile - 18, ey + 7)
+        .stroke({ color: '#ef4444', width: 2.2, alpha: 0.85 });
+      p.moveTo(ex + 18, ey + 12)
+        .lineTo(ex + elec.w * tile - 18, ey + 12)
+        .stroke({ color: '#38bdf8', width: 2.2, alpha: 0.85 });
+    }
+    const elecGen = rectObs('obs-elec-generator');
+    if (elecGen) {
+      p.ellipse(elecGen.x + elecGen.w / 2, elecGen.y + elecGen.h + 4, elecGen.w * 0.48, 8).fill({
+        color: '#000000',
+        alpha: 0.25,
+      });
+      p.roundRect(elecGen.x, elecGen.y, elecGen.w, elecGen.h, 7)
+        .fill({ color: '#27323d' })
+        .stroke({ color: '#0b1014', width: 3 });
+      p.roundRect(elecGen.x + 8, elecGen.y + 8, elecGen.w - 16, elecGen.h - 16, 4)
+        .fill({ color: '#182128' })
+        .stroke({ color: '#eab308', width: 1.8, alpha: 0.75 });
+    }
+    const elecBreaker = rectObs('obs-elec-breaker');
+    if (elecBreaker) {
+      p.roundRect(elecBreaker.x, elecBreaker.y, elecBreaker.w, elecBreaker.h, 4)
         .fill({ color: '#334155' })
         .stroke({ color: '#0b1014', width: 2.2 });
-      // Calibrate Distributor console center-north
-      p.roundRect(26.0 * tile - 16, 26.7 * tile - 12, 32, 24, 5)
+    }
+    const elecDist = rectObs('obs-elec-distributor');
+    if (elecDist) {
+      p.roundRect(elecDist.x, elecDist.y, elecDist.w, elecDist.h, 4)
         .fill({ color: '#1f2d38' })
         .stroke({ color: '#0b1014', width: 2 });
-      // Breaker Switch Rack at (27.5, 27.5)
-      p.roundRect(27.5 * tile - 20, 27.5 * tile - 15, 40, 30, 5)
-        .fill({ color: '#27313a' })
-        .stroke({ color: '#0b1014', width: 2.4 });
     }
 
-    // 8. STORAGE: Wooden Cargo Crates, Metal Pallets, Fuel Cans, Trash Chute & Inspection Table
-    const storage = STATION_MAP.rooms.find((r) => r.id === 'storage');
-    if (storage) {
-      const sx = storage.x * tile;
-      const sy = storage.y * tile;
-      // Stacked wooden crates in upper-left cargo corner
-      for (const crate of [
-        { dx: 1.0, dy: 1.4, w: 40, h: 40, col: '#946b47' },
-        { dx: 2.5, dy: 1.5, w: 34, h: 34, col: '#7c5838' },
-        { dx: 7.4, dy: 1.4, w: 42, h: 38, col: '#64748b' },
-      ]) {
-        const cx = sx + crate.dx * tile;
-        const cy = sy + crate.dy * tile;
-        p.roundRect(cx, cy, crate.w, crate.h, 4)
-          .fill({ color: crate.col })
-          .stroke({ color: '#0b1014', width: 2.4 });
-        p.moveTo(cx + 4, cy + 4)
-          .lineTo(cx + crate.w - 4, cy + crate.h - 4)
-          .moveTo(cx + crate.w - 4, cy + 4)
-          .lineTo(cx + 4, cy + crate.h - 4)
-          .stroke({ color: '#0b1014', width: 1.6, alpha: 0.45 });
+    // 8. STORAGE: Tall Central Cargo Stack, Corner Crates, SW Fuel Drums & SE Trash Chute
+    for (const [id, fillCol] of [
+      ['obs-storage-center-crates', '#8b6340'],
+      ['obs-storage-nw-crates', '#7c5838'],
+      ['obs-storage-ne-pallet', '#5b6c7d'],
+    ] as const) {
+      const box = rectObs(id);
+      if (!box) continue;
+      p.roundRect(box.x, box.y, box.w, box.h, 5)
+        .fill({ color: fillCol })
+        .stroke({ color: '#0b1014', width: 2.5 });
+      p.moveTo(box.x + 5, box.y + 5)
+        .lineTo(box.x + box.w - 5, box.y + box.h - 5)
+        .moveTo(box.x + box.w - 5, box.y + 5)
+        .lineTo(box.x + 5, box.y + box.h - 5)
+        .stroke({ color: '#0b1014', width: 1.6, alpha: 0.45 });
+    }
+    const fuelDrums = rectObs('obs-storage-fuel-drums');
+    if (fuelDrums) {
+      for (let i = 0; i < 3; i += 1) {
+        const dx = fuelDrums.x + 14 + i * 21;
+        const dy = fuelDrums.y + fuelDrums.h / 2;
+        p.circle(dx, dy, 10).fill({ color: '#dc2626' }).stroke({ color: '#0b1014', width: 2 });
+        p.circle(dx, dy, 3.5).fill({ color: '#7f1d1d' });
       }
-      // Red Skeld gasoline drums in SW corner
-      for (const drum of [
-        { dx: 1.5, dy: 7.6 },
-        { dx: 2.3, dy: 8.1 },
-        { dx: 1.4, dy: 8.6 },
-      ]) {
-        p.circle(sx + drum.dx * tile, sy + drum.dy * tile, 12)
-          .fill({ color: '#dc2626' })
-          .stroke({ color: '#0b1014', width: 2 });
-        p.circle(sx + drum.dx * tile, sy + drum.dy * tile, 4).fill({ color: '#7f1d1d' });
-      }
-      // Cargo inspection pedestal at (36, 36.5)
-      p.roundRect(36 * tile - 22, 36.5 * tile - 14, 44, 28, 6)
-        .fill({ color: '#475569' })
-        .stroke({ color: '#0b1014', width: 2.2 });
-      // Storage Trash Chute grate on SE corner
-      p.roundRect(sx + 8.0 * tile, sy + 8.0 * tile, 44, 26, 4)
+    }
+    const storageChute = rectObs('obs-storage-chute');
+    if (storageChute) {
+      p.roundRect(storageChute.x, storageChute.y, storageChute.w, storageChute.h, 4)
         .fill({ color: '#334155' })
         .stroke({ color: '#eab308', width: 2 });
     }
 
-    // 9. ADMIN: Holographic Map Table, Card Swipe Booth & File Cabinets
-    const admin = STATION_MAP.rooms.find((r) => r.id === 'admin');
-    if (admin) {
-      const ax = (admin.x + 3.2) * tile;
-      const ay = (admin.y + 3.5) * tile;
-      p.ellipse(ax, ay + 5, 44, 28).fill({ color: '#000000', alpha: 0.25 });
-      p.roundRect(ax - 40, ay - 24, 80, 48, 8)
+    // 9. ADMIN: Center Holographic Map Table, North File Cabinets & East Card Swipe Desk
+    const adminTbl = rectObs('obs-admin-table');
+    if (adminTbl) {
+      p.ellipse(adminTbl.x + adminTbl.w / 2, adminTbl.y + adminTbl.h + 3, adminTbl.w * 0.48, 8).fill({
+        color: '#000000',
+        alpha: 0.25,
+      });
+      p.roundRect(adminTbl.x, adminTbl.y, adminTbl.w, adminTbl.h, 7)
         .fill({ color: '#273830' })
         .stroke({ color: '#0b1014', width: 2.5 });
-      // File cabinets against north wall
-      p.roundRect((admin.x + 0.8) * tile, (admin.y + 0.6) * tile, 48, 18, 3)
+    }
+    const adminFiles = rectObs('obs-admin-files');
+    if (adminFiles) {
+      p.roundRect(adminFiles.x, adminFiles.y, adminFiles.w, adminFiles.h, 3)
         .fill({ color: '#64748b' })
         .stroke({ color: '#0b1014', width: 2 });
-      // Card Swipe station at (44.5, 21.5)
-      p.roundRect(44.5 * tile - 16, 21.5 * tile - 12, 32, 24, 4)
+    }
+    const adminCardDesk = rectObs('obs-admin-card-desk');
+    if (adminCardDesk) {
+      p.roundRect(adminCardDesk.x, adminCardDesk.y, adminCardDesk.w, adminCardDesk.h, 4)
         .fill({ color: '#334155' })
         .stroke({ color: '#0b1014', width: 2 });
     }
 
-    // 10. WEAPONS: Swivel Gunner Chair, Asteroid Radar Console & Ammo Cells
-    const weapons = STATION_MAP.rooms.find((r) => r.id === 'weapons');
-    if (weapons) {
-      const wx = 57.5 * tile;
-      const wy = 8 * tile;
-      p.circle(wx, wy, 28).fill({ color: '#1b272c' }).stroke({ color: '#0b1014', width: 2.6 });
-      p.circle(wx, wy, 12).fill({ color: '#475569' }).stroke({ color: '#0b1014', width: 2 });
-      // Laser conduit feed to nose cannons
-      p.rect(wx + 24, wy - 8, 66, 16)
+    // 10. WEAPONS: East Gunner Chair & Radar Console, SW Capacitor Bank
+    const gunner = obsById.get('obs-weapons-gunner');
+    if (gunner) {
+      const gx = gunner.x * tile;
+      const gy = gunner.y * tile;
+      const gr = (gunner.r ?? 0.85) * tile;
+      p.rect(gx + gr - 4, gy - 7, 50, 14)
         .fill({ color: '#334155' })
         .stroke({ color: '#0b1014', width: 2 });
-      // Capacitor ammo cells along SW corner
-      p.roundRect((weapons.x + 0.8) * tile, (weapons.y + 5.6) * tile, 34, 46, 5)
+      p.circle(gx, gy, gr).fill({ color: '#1b272c' }).stroke({ color: '#0b1014', width: 2.5 });
+      p.circle(gx, gy, 11).fill({ color: '#475569' }).stroke({ color: '#0b1014', width: 2 });
+    }
+    const weapCap = rectObs('obs-weapons-capacitor');
+    if (weapCap) {
+      p.roundRect(weapCap.x, weapCap.y, weapCap.w, weapCap.h, 5)
         .fill({ color: '#3b4252' })
         .stroke({ color: '#0b1014', width: 2.2 });
     }
 
-    // 11. O2: Twin Scrubber Base, Air Duct Turbine & Leaf Chute Console
-    const o2 = STATION_MAP.rooms.find((r) => r.id === 'o2');
-    if (o2) {
-      const ox = (o2.x + 1.55) * tile;
-      const oy = (o2.y + 1.5) * tile;
-      p.roundRect(ox - 16, oy - 18, 64, 36, 8)
+    // 11. O2: NW Scrubbers, NE Intake Fan & West Filter Chute
+    const o2Scrub = rectObs('obs-o2-scrubbers');
+    if (o2Scrub) {
+      p.roundRect(o2Scrub.x, o2Scrub.y, o2Scrub.w, o2Scrub.h, 6)
         .fill({ color: '#1b352f' })
         .stroke({ color: '#0b1014', width: 2.2 });
-      // Leaf filter chute console at (51, 17.5)
-      p.roundRect(51 * tile - 15, 17.5 * tile - 11, 30, 22, 4)
-        .fill({ color: '#334155' })
-        .stroke({ color: '#0b1014', width: 2 });
-      // Fan duct casing
-      p.circle((o2.x + 4.1) * tile, (o2.y + 1.3) * tile, 16)
+    }
+    const o2Fan = obsById.get('obs-o2-fan');
+    if (o2Fan) {
+      p.circle(o2Fan.x * tile, o2Fan.y * tile, (o2Fan.r ?? 0.55) * tile)
         .fill({ color: '#27363b' })
         .stroke({ color: '#0b1014', width: 2 });
     }
-
-    // 12. NAVIGATION: Cockpit Windshield Console, Pilot Seats & Star-Chart Helm
-    const nav = STATION_MAP.rooms.find((r) => r.id === 'navigation');
-    if (nav) {
-      const nx = (nav.x + nav.w - 1.15) * tile;
-      const ny = (nav.y + nav.h / 2) * tile;
-      p.roundRect(nx - 24, ny - 80, 32, 160, 10)
-        .fill({ color: '#16242f' })
-        .stroke({ color: '#0b1014', width: 2.8 });
-      // Forward starfield viewport glass arc
-      p.roundRect(nx - 8, ny - 64, 14, 128, 6)
-        .fill({ color: '#0c273b' })
-        .stroke({ color: '#38bdf8', width: 1.6, alpha: 0.7 });
-      // Twin cockpit pilot seats
-      for (const sy of [-38, 38]) {
-        p.circle(nx - 42, ny + sy, 12)
-          .fill({ color: '#475569' })
-          .stroke({ color: '#0b1014', width: 2 });
-      }
+    const o2Filter = rectObs('obs-o2-filter');
+    if (o2Filter) {
+      p.roundRect(o2Filter.x, o2Filter.y, o2Filter.w, o2Filter.h, 4)
+        .fill({ color: '#334155' })
+        .stroke({ color: '#0b1014', width: 2 });
     }
 
-    // 13. SHIELDS: Hexagonal Shield Generator Core & Capacitor Banks
-    const shields = STATION_MAP.rooms.find((r) => r.id === 'shields');
-    if (shields) {
-      const shx = (shields.x + 4.8) * tile;
-      const shy = (shields.y + 4.2) * tile;
-      p.circle(shx, shy, 30).fill({ color: '#1b2840' }).stroke({ color: '#0b1014', width: 2.6 });
-      p.roundRect((shields.x + 0.9) * tile, (shields.y + 5.6) * tile, 56, 30, 5)
+    // 12. NAVIGATION: East Prow Helm Console & Twin Pilot Seats
+    const navHelm = rectObs('obs-nav-helm');
+    if (navHelm) {
+      p.roundRect(navHelm.x, navHelm.y, navHelm.w, navHelm.h, 9)
+        .fill({ color: '#16242f' })
+        .stroke({ color: '#0b1014', width: 2.6 });
+      p.roundRect(navHelm.x + navHelm.w - 16, navHelm.y + 14, 12, navHelm.h - 28, 5)
+        .fill({ color: '#0c273b' })
+        .stroke({ color: '#38bdf8', width: 1.5, alpha: 0.72 });
+    }
+    for (const id of ['obs-nav-seat-n', 'obs-nav-seat-s']) {
+      const seat = obsById.get(id);
+      if (!seat) continue;
+      p.circle(seat.x * tile, seat.y * tile, (seat.r ?? 0.38) * tile)
+        .fill({ color: '#475569' })
+        .stroke({ color: '#0b1014', width: 2 });
+    }
+
+    // 13. SHIELDS: East-South Hexagonal Deflector Core & South Capacitor Banks
+    const shieldsCore = obsById.get('obs-shields-core');
+    if (shieldsCore) {
+      p.circle(shieldsCore.x * tile, shieldsCore.y * tile, (shieldsCore.r ?? 0.95) * tile)
+        .fill({ color: '#1b2840' })
+        .stroke({ color: '#0b1014', width: 2.6 });
+    }
+    const shieldsCaps = rectObs('obs-shields-caps');
+    if (shieldsCaps) {
+      p.roundRect(shieldsCaps.x, shieldsCaps.y, shieldsCaps.w, shieldsCaps.h, 5)
         .fill({ color: '#283652' })
         .stroke({ color: '#0b1014', width: 2.2 });
     }
 
-    // 14. COMMUNICATIONS: Radio Telemetry Rack, Headset Desk & Dish Console
-    const comms = STATION_MAP.rooms.find((r) => r.id === 'communications');
-    if (comms) {
-      const cx = (comms.x + 1.2) * tile;
-      const cy = (comms.y + 0.85) * tile;
-      p.roundRect(cx, cy, 134, 28, 5)
+    // 14. COMMUNICATIONS: South Wall Radio Telemetry Rack & SW Stool
+    const commsRack = rectObs('obs-comms-rack');
+    if (commsRack) {
+      p.roundRect(commsRack.x, commsRack.y, commsRack.w, commsRack.h, 5)
         .fill({ color: '#272436' })
         .stroke({ color: '#0b1014', width: 2.2 });
-      p.circle((comms.x + 0.9) * tile, (comms.y + 3.6) * tile, 15)
+    }
+    const commsStool = obsById.get('obs-comms-stool');
+    if (commsStool) {
+      p.circle(commsStool.x * tile, commsStool.y * tile, (commsStool.r ?? 0.4) * tile)
         .fill({ color: '#3b3352' })
         .stroke({ color: '#0b1014', width: 2 });
     }
 
-    // Vents (slatted stainless steel grates with dark rim)
+    // Vents (walkable stainless steel floor grates)
     for (const vent of STATION_MAP.vents) {
       const vx = vent.x * tile;
       const vy = vent.y * tile;
@@ -892,20 +921,35 @@ export class PixiWorld {
       }
     }
 
-    // Security Hallway CCTV Cameras mounted overlooking the 4 classic junctions
+    // Wall-mounted hallway Security CCTV Cameras anchored onto bulkhead walls/corners
     for (const cam of STATION_MAP.cameras ?? []) {
-      const cx = cam.x * tile;
-      const cy = cam.y * tile - 28;
-      // Wall mounting bracket
-      p.roundRect(cx - 5, cy - 10, 10, 12, 2)
-        .fill({ color: '#334155' })
-        .stroke({ color: '#0b1014', width: 1.8 });
-      // Camera barrel housing
-      p.roundRect(cx - 11, cy - 2, 22, 12, 3)
+      const mx = cam.mountX * tile;
+      const my = cam.mountY * tile;
+      const rad = (cam.angle * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const tx = (lx: number, ly: number) => mx + lx * cos - ly * sin;
+      const ty = (lx: number, ly: number) => my + lx * sin + ly * cos;
+
+      // Wall anchor socket
+      p.circle(mx, my, 5.5).fill({ color: '#334155' }).stroke({ color: '#0b1014', width: 1.8 });
+      // Angled white camera barrel pointing into corridor
+      p.poly([
+        tx(1, -5),
+        ty(1, -5),
+        tx(17, -6),
+        ty(17, -6),
+        tx(17, 6),
+        ty(17, 6),
+        tx(1, 5),
+        ty(1, 5),
+      ])
         .fill({ color: '#cbd5e1' })
-        .stroke({ color: '#0b1014', width: 2 });
-      // Lens hood
-      p.circle(cx + 6, cy + 4, 4).fill({ color: '#0f172a' }).stroke({ color: '#475569', width: 1.2 });
+        .stroke({ color: '#0b1014', width: 2, join: 'round' });
+      // Dark lens aperture on front face
+      p.circle(tx(15, 0), ty(15, 0), 3.4)
+        .fill({ color: '#0f172a' })
+        .stroke({ color: '#475569', width: 1.1 });
     }
   }
 
@@ -917,6 +961,7 @@ export class PixiWorld {
     const t = reduced ? 0 : this.animTime * 0.001;
     const pulse = reduced ? 0.75 : 0.65 + 0.35 * Math.sin(t * 4);
     const spin = reduced ? 0.4 : t * 2.8;
+    const obsById = new Map((STATION_MAP.obstacles ?? []).map((o) => [o.id, o]));
 
     // 1. External Thruster Plasma Exhausts
     for (let i = 0; i < (STATION_MAP.thrusters?.length ?? 0); i += 1) {
@@ -936,88 +981,91 @@ export class PixiWorld {
       });
     }
 
-    // 2. Reactor: Dual Pulsing Blue Manifold Cores & Rotating Energy Rings
-    const reactor = STATION_MAP.rooms.find((r) => r.id === 'reactor');
-    if (reactor) {
-      const rx = (reactor.x + 1.55) * tile;
-      const cy = (reactor.y + reactor.h / 2) * tile;
+    // 2. Reactor: Dual Pulsing Blue Manifold Cores inside obs-reactor-core
+    const rCore = obsById.get('obs-reactor-core');
+    if (rCore) {
+      const rx = (rCore.x + (rCore.w ?? 1.95) / 2) * tile;
+      const cy = (rCore.y + (rCore.h ?? 5.8) / 2) * tile;
       for (const dy of [-46, 46]) {
-        a.circle(rx, cy + dy, 22).fill({ color: '#0f2738' }).stroke({ color: '#38bdf8', width: 2 });
-        a.circle(rx, cy + dy, 12 + pulse * 4).fill({ color: '#38bdf8', alpha: 0.35 * pulse });
-        a.circle(rx, cy + dy, 9).fill({ color: '#7dd3fc' });
+        a.circle(rx, cy + dy, 21).fill({ color: '#0f2738' }).stroke({ color: '#38bdf8', width: 2 });
+        a.circle(rx, cy + dy, 11 + pulse * 4).fill({ color: '#38bdf8', alpha: 0.35 * pulse });
+        a.circle(rx, cy + dy, 8.5).fill({ color: '#7dd3fc' });
         for (let b = 0; b < 3; b += 1) {
           const ang = spin + (b * Math.PI * 2) / 3;
-          a.circle(rx + Math.cos(ang) * 16, cy + dy + Math.sin(ang) * 16, 2.6).fill({
+          a.circle(rx + Math.cos(ang) * 15, cy + dy + Math.sin(ang) * 15, 2.5).fill({
             color: '#e0f2fe',
           });
         }
       }
-      a.moveTo(rx, cy - 24).lineTo(rx + Math.sin(t * 14) * 3, cy).lineTo(rx, cy + 24).stroke({
+      a.moveTo(rx, cy - 25).lineTo(rx + Math.sin(t * 14) * 3, cy).lineTo(rx, cy + 25).stroke({
         color: '#7dd3fc',
         width: 3,
         alpha: 0.85,
       });
     }
 
-    // 3. Upper & Lower Engines: Spinning Turbine Rotors & Glowing Fuel Core
-    for (const id of ['upper-engine', 'lower-engine']) {
-      const eng = STATION_MAP.rooms.find((r) => r.id === id);
-      if (eng) {
-        const ex = (eng.x + 2.3) * tile;
-        const ey = (eng.y + eng.h / 2) * tile;
-        a.circle(ex, ey, 26).fill({ color: '#141d24' }).stroke({ color: '#f59e0b', width: 2 });
+    // 3. Upper & Lower Engines: Spinning Turbine Rotors centered inside obs engine cores
+    for (const prefix of ['upper-engine', 'lower-engine'] as const) {
+      const core = obsById.get(`obs-${prefix}-core`);
+      if (core) {
+        const ex = (core.x + (core.w ?? 2.55) / 2) * tile;
+        const ey = (core.y + (core.h ?? 4.5) / 2) * tile;
+        a.circle(ex, ey, 25).fill({ color: '#141d24' }).stroke({ color: '#f59e0b', width: 2 });
         for (let b = 0; b < 4; b += 1) {
-          const ang = spin * (id === 'upper-engine' ? 1 : -1) + (b * Math.PI) / 2;
+          const ang = spin * (prefix === 'upper-engine' ? 1 : -1) + (b * Math.PI) / 2;
           a.moveTo(ex, ey)
-            .lineTo(ex + Math.cos(ang) * 22, ey + Math.sin(ang) * 22)
+            .lineTo(ex + Math.cos(ang) * 21, ey + Math.sin(ang) * 21)
             .stroke({ color: '#94a3b8', width: 4 });
         }
-        a.circle(ex, ey, 9).fill({ color: '#fbbf24', alpha: 0.85 * pulse });
-        a.rect(ex - 26, ey + 34, 52 * (0.5 + 0.45 * pulse), 5).fill({ color: '#38bdf8' });
+        a.circle(ex, ey, 8.5).fill({ color: '#fbbf24', alpha: 0.85 * pulse });
+        a.rect(ex - 24, ey + 36, 48 * (0.5 + 0.45 * pulse), 5).fill({ color: '#38bdf8' });
       }
     }
 
-    // 4. MedBay: Sweeping Laser Scan Pad & Bedside Vital Sign Monitor Blips
-    const med = STATION_MAP.rooms.find((r) => r.id === 'medbay');
-    if (med) {
-      const mx = 25 * tile;
-      const my = 15.5 * tile;
-      const scanOffset = reduced ? 0 : Math.sin(t * 2.8) * 12;
-      a.circle(mx, my, 14).fill({ color: '#10b981', alpha: 0.25 * pulse });
-      a.moveTo(mx - 20, my + scanOffset)
-        .lineTo(mx + 20, my + scanOffset)
+    // 4. MedBay: Sweeping Laser Scan Pad at medbay-scan & Bedside Vital Sign Monitor Blips
+    const scanTask = STATION_MAP.tasks.find((task) => task.id === 'medbay-scan');
+    if (scanTask) {
+      const mx = scanTask.x * tile;
+      const my = scanTask.y * tile;
+      const scanOffset = reduced ? 0 : Math.sin(t * 2.8) * 11;
+      a.circle(mx, my, 12).fill({ color: '#10b981', alpha: 0.25 * pulse });
+      a.moveTo(mx - 19, my + scanOffset)
+        .lineTo(mx + 19, my + scanOffset)
         .stroke({ color: '#34d399', width: 3, alpha: 0.9 });
+    }
+    const medBeds = obsById.get('obs-medbay-beds');
+    if (medBeds) {
       for (let i = 0; i < 3; i += 1) {
-        const bx = (med.x + 0.65 + i * 1.65) * tile + 32;
-        const by = (med.y + 0.9) * tile - 4;
-        a.circle(bx, by, 2).fill({ color: pulse > 0.72 ? '#4ade80' : '#166534' });
+        const bx = (medBeds.x + (medBeds.w ?? 1.25)) * tile - 6;
+        const by = medBeds.y * tile + 10 + i * 35;
+        a.circle(bx, by, 2.2).fill({ color: pulse > 0.72 ? '#4ade80' : '#166534' });
       }
     }
 
-    // 5. Weapons: Rotating Targeting Radar Sweep & Moving Asteroid Blip
-    const weapons = STATION_MAP.rooms.find((r) => r.id === 'weapons');
-    if (weapons) {
-      const wx = 57.5 * tile;
-      const wy = 8 * tile;
-      a.circle(wx, wy, 20).stroke({ color: '#34d399', width: 1.5, alpha: 0.5 });
+    // 5. Weapons: Rotating Targeting Radar Sweep & Moving Asteroid Blip inside obs-weapons-gunner
+    const gunner = obsById.get('obs-weapons-gunner');
+    if (gunner) {
+      const wx = gunner.x * tile;
+      const wy = gunner.y * tile;
+      a.circle(wx, wy, 19).stroke({ color: '#34d399', width: 1.5, alpha: 0.55 });
       a.moveTo(wx, wy)
-        .lineTo(wx + Math.cos(spin * 0.7) * 20, wy + Math.sin(spin * 0.7) * 20)
+        .lineTo(wx + Math.cos(spin * 0.7) * 19, wy + Math.sin(spin * 0.7) * 19)
         .stroke({ color: '#4ade80', width: 2.5, alpha: 0.9 });
-      a.circle(wx + Math.cos(t * 0.9) * 11, wy + Math.sin(t * 1.3) * 11, 2.2).fill({
+      a.circle(wx + Math.cos(t * 0.9) * 10, wy + Math.sin(t * 1.3) * 10, 2.2).fill({
         color: '#f87171',
       });
     }
 
-    // 6. Admin: Blinking Holographic Skeld Map Table
-    const admin = STATION_MAP.rooms.find((r) => r.id === 'admin');
-    if (admin) {
-      const ax = (admin.x + 3.2) * tile;
-      const ay = (admin.y + 3.5) * tile;
-      a.roundRect(ax - 30, ay - 15, 60, 30, 4).fill({ color: '#0f2920' });
+    // 6. Admin: Blinking Holographic Skeld Map Table centered inside obs-admin-table
+    const adminTbl = obsById.get('obs-admin-table');
+    if (adminTbl) {
+      const ax = (adminTbl.x + (adminTbl.w ?? 2.1) / 2) * tile;
+      const ay = (adminTbl.y + (adminTbl.h ?? 1.5) / 2) * tile;
+      a.roundRect(ax - 24, ay - 14, 48, 28, 4).fill({ color: '#0f2920' });
       for (let d = 0; d < 4; d += 1) {
         const blink = reduced || Math.floor(t * 2 + d) % 3 !== 0;
         if (blink) {
-          a.circle(ax - 17 + d * 11, ay + (d % 2 === 0 ? -4 : 5), 2.5).fill({
+          a.circle(ax - 15 + d * 10, ay + (d % 2 === 0 ? -4 : 5), 2.3).fill({
             color: '#4ade80',
           });
         }
@@ -1025,20 +1073,23 @@ export class PixiWorld {
     }
 
     // 7. O2: Bubbling Green Oxygen Scrubbers & Spinning Intake Fan
-    const o2 = STATION_MAP.rooms.find((r) => r.id === 'o2');
-    if (o2) {
-      const ox = (o2.x + 1.55) * tile;
-      const oy = (o2.y + 1.5) * tile;
+    const o2Scrub = obsById.get('obs-o2-scrubbers');
+    if (o2Scrub) {
+      const ox = o2Scrub.x * tile + 19;
+      const oy = (o2Scrub.y + (o2Scrub.h ?? 0.95) / 2) * tile;
       for (let c = 0; c < 2; c += 1) {
-        const cx = ox + c * 28;
-        a.roundRect(cx - 10, oy - 14, 20, 28, 6)
+        const cx = ox + c * 30;
+        a.roundRect(cx - 9, oy - 11, 18, 22, 5)
           .fill({ color: '#10382e' })
-          .stroke({ color: '#34d399', width: 1.8 });
-        const bubbleY = oy + 8 - ((t * 18 + c * 14) % 18);
-        a.circle(cx, bubbleY, 2.6).fill({ color: '#6ee7b7', alpha: 0.85 });
+          .stroke({ color: '#34d399', width: 1.6 });
+        const bubbleY = oy + 6 - ((t * 16 + c * 12) % 14);
+        a.circle(cx, bubbleY, 2.3).fill({ color: '#6ee7b7', alpha: 0.85 });
       }
-      const fx = (o2.x + 4.1) * tile;
-      const fy = (o2.y + 1.3) * tile;
+    }
+    const o2Fan = obsById.get('obs-o2-fan');
+    if (o2Fan) {
+      const fx = o2Fan.x * tile;
+      const fy = o2Fan.y * tile;
       for (let b = 0; b < 3; b += 1) {
         const ang = spin * 1.6 + (b * Math.PI * 2) / 3;
         a.moveTo(fx, fy)
@@ -1047,77 +1098,85 @@ export class PixiWorld {
       }
     }
 
-    // 8. Shields: Pulsing Hexagonal Deflector Array
-    const shields = STATION_MAP.rooms.find((r) => r.id === 'shields');
-    if (shields) {
-      const shx = (shields.x + 4.8) * tile;
-      const shy = (shields.y + 4.2) * tile;
-      a.circle(shx, shy, 21).fill({ color: '#1e2f4f' }).stroke({ color: '#60a5fa', width: 2 });
-      a.circle(shx, shy, 12 * pulse + 3).fill({ color: '#60a5fa', alpha: 0.45 });
+    // 8. Shields: Pulsing Hexagonal Deflector Array inside obs-shields-core
+    const shieldsCore = obsById.get('obs-shields-core');
+    if (shieldsCore) {
+      const shx = shieldsCore.x * tile;
+      const shy = shieldsCore.y * tile;
+      a.circle(shx, shy, 20).fill({ color: '#1e2f4f' }).stroke({ color: '#60a5fa', width: 2 });
+      a.circle(shx, shy, 11 * pulse + 3).fill({ color: '#60a5fa', alpha: 0.45 });
       for (let h = 0; h < 6; h += 1) {
         const ang = (h * Math.PI) / 3 + spin * 0.25;
-        a.circle(shx + Math.cos(ang) * 14, shy + Math.sin(ang) * 14, 3).fill({
+        a.circle(shx + Math.cos(ang) * 14, shy + Math.sin(ang) * 14, 2.8).fill({
           color: '#93c5fd',
         });
       }
     }
 
-    // 9. Security: 4 Live CCTV Monitor Screens & Blinking Server LEDs
-    const sec = STATION_MAP.rooms.find((r) => r.id === 'security');
-    if (sec) {
-      const sx = (sec.x + 1.45) * tile;
-      const sy = (sec.y + 1.05) * tile;
+    // 9. Security: 4 Live CCTV Screens inside obs-security-desk & Server Rack LEDs on obs-security-rack
+    const secDesk = obsById.get('obs-security-desk');
+    if (secDesk) {
+      const sx = secDesk.x * tile + 7;
+      const sy = secDesk.y * tile + 6;
       for (let m = 0; m < 4; m += 1) {
         const blink = reduced || Math.floor(t * 3 + m) % 4 !== 0;
-        a.roundRect(sx + m * 27, sy, 22, 16, 2)
+        a.roundRect(sx + m * 26, sy, 21, 16, 2)
           .fill({ color: blink ? '#1e3a44' : '#122229' })
           .stroke({ color: '#0b1014', width: 1.5 });
-        a.circle(sx + m * 27 + 18, sy + 4, 1.5).fill({ color: '#ef4444', alpha: pulse });
+        a.circle(sx + m * 26 + 17, sy + 4, 1.5).fill({ color: '#ef4444', alpha: pulse });
       }
-      // Server rack indicator LEDs
-      for (let r = 0; r < 5; r += 1) {
+    }
+    const secRack = obsById.get('obs-security-rack');
+    if (secRack) {
+      for (let r = 0; r < 6; r += 1) {
         const on = Math.floor(t * 4 + r) % 2 === 0;
-        a.circle((sec.x + 0.65) * tile, (sec.y + 3.8 + r * 0.38) * tile, 2).fill({
+        a.circle((secRack.x + 0.45) * tile, (secRack.y + 0.35 + r * 0.38) * tile, 2.2).fill({
           color: on ? '#4ade80' : '#38bdf8',
         });
       }
     }
 
-    // 10. Communications: Oscillating Radio Sine Wave & EQ Bars
-    const comms = STATION_MAP.rooms.find((r) => r.id === 'communications');
-    if (comms) {
-      const cx = (comms.x + 2.4) * tile;
-      const cy = (comms.y + 1.25) * tile;
-      a.roundRect(cx - 28, cy - 10, 56, 20, 3)
+    // 10. Communications: Oscillating Radio Sine Wave & EQ Bars inside obs-comms-rack
+    const commsRack = obsById.get('obs-comms-rack');
+    if (commsRack) {
+      const cx = commsRack.x * tile + 42;
+      const cy = (commsRack.y + (commsRack.h ?? 0.9) / 2) * tile;
+      a.roundRect(cx - 28, cy - 9, 56, 18, 3)
         .fill({ color: '#152128' })
         .stroke({ color: '#e879f9', width: 1.5 });
       for (let x = -20; x <= 20; x += 6) {
-        const yOff = Math.sin(t * 7 + x * 0.35) * 5;
-        a.circle(cx + x, cy + yOff, 1.8).fill({ color: '#f0abfc' });
+        const yOff = Math.sin(t * 7 + x * 0.35) * 4.5;
+        a.circle(cx + x, cy + yOff, 1.7).fill({ color: '#f0abfc' });
       }
-      // Spectrum EQ bars
       for (let b = 0; b < 5; b += 1) {
-        const barH = 4 + Math.abs(Math.sin(t * 5 + b * 1.3)) * 11;
-        a.rect((comms.x + 3.9) * tile + b * 6, cy + 7 - barH, 4, barH).fill({
+        const barH = 4 + Math.abs(Math.sin(t * 5 + b * 1.3)) * 10;
+        a.rect(cx + 42 + b * 7, cy + 7 - barH, 4.5, barH).fill({
           color: '#38bdf8',
         });
       }
     }
 
-    // 11. Navigation: Cockpit Telemetry Stars & Helm Attitude Ring
-    const nav = STATION_MAP.rooms.find((r) => r.id === 'navigation');
-    if (nav) {
-      const nx = (nav.x + nav.w - 1.15) * tile;
-      const ny = (nav.y + nav.h / 2) * tile;
-      for (let s = 0; s < 4; s += 1) {
-        const sy = ny - 45 + s * 30;
+    // 11. Navigation: Cockpit Telemetry Stars inside obs-nav-helm
+    const navHelm = obsById.get('obs-nav-helm');
+    if (navHelm) {
+      const nx = (navHelm.x + (navHelm.w ?? 1.15) - 0.3) * tile;
+      const ny = (navHelm.y + (navHelm.h ?? 5.0) / 2) * tile;
+      for (let s = 0; s < 5; s += 1) {
+        const sy = ny - 48 + s * 24;
         const sx = nx - 3 + ((t * 14 + s * 7) % 8);
         a.circle(sx, sy, 1.4).fill({ color: '#bae6fd', alpha: 0.85 });
       }
     }
 
-    // 12. Electrical: Calibrate Distributor Timing Arc
-    a.circle(26.0 * tile, 26.7 * tile, 6).stroke({ color: '#facc15', width: 1.6, alpha: pulse });
+    // 12. Electrical: Calibrate Distributor Timing Arc on north-right rack
+    const elecDist = obsById.get('obs-elec-distributor');
+    if (elecDist) {
+      a.circle(
+        (elecDist.x + (elecDist.w ?? 1.5) / 2) * tile,
+        (elecDist.y + (elecDist.h ?? 0.6) / 2) * tile,
+        5.5,
+      ).stroke({ color: '#facc15', width: 1.6, alpha: pulse });
+    }
   }
 
   private drawDynamicMapOverlays(): void {
@@ -1151,44 +1210,54 @@ export class PixiWorld {
       }
     }
 
-    // Electrical Power Breaker
-    const sw = STATION_MAP.powerSwitch;
-    const sx = sw.x * tile;
-    const sy = sw.y * tile;
+    // Electrical Power Breaker status indicator mounted on west breaker rack
+    const breakerObs = (STATION_MAP.obstacles ?? []).find((o) => o.id === 'obs-elec-breaker');
+    const sx = breakerObs
+      ? (breakerObs.x + (breakerObs.w ?? 0.55) / 2) * tile
+      : STATION_MAP.powerSwitch.x * tile;
+    const sy = breakerObs
+      ? (breakerObs.y + (breakerObs.h ?? 1.5) / 2) * tile
+      : STATION_MAP.powerSwitch.y * tile;
     const alertColor = this.snapshot.sabotageActive ? themeUi.danger : themeUi.mint;
-    g.roundRect(sx - 12, sy - 9, 24, 18, 4)
+    g.roundRect(sx - 7, sy - 10, 14, 20, 3)
       .fill({ color: '#182224' })
       .stroke({ color: alertColor, width: 2 });
-    g.circle(sx, sy, 4).fill({ color: alertColor, alpha: this.snapshot.sabotageActive ? pulse : 0.9 });
+    g.circle(sx, sy, 3.8).fill({ color: alertColor, alpha: this.snapshot.sabotageActive ? pulse : 0.9 });
 
     // Security Cams desk & Admin Table console markers
+    const secDeskObs = (STATION_MAP.obstacles ?? []).find((o) => o.id === 'obs-security-desk');
     if (STATION_MAP.securityTerminal) {
-      const stx = STATION_MAP.securityTerminal.x * tile;
-      const sty = STATION_MAP.securityTerminal.y * tile;
-      g.roundRect(stx - 14, sty - 10, 28, 16, 4)
-        .fill({ color: '#132a36', alpha: 0.9 })
-        .stroke({ color: '#38bdf8', width: 1.6, alpha: 0.85 });
+      const stx = secDeskObs
+        ? (secDeskObs.x + (secDeskObs.w ?? 3.6) / 2) * tile
+        : STATION_MAP.securityTerminal.x * tile;
+      const sty = secDeskObs
+        ? (secDeskObs.y + (secDeskObs.h ?? 0.95) - 0.18) * tile
+        : STATION_MAP.securityTerminal.y * tile;
+      g.roundRect(stx - 14, sty - 5, 28, 9, 3)
+        .fill({ color: '#132a36', alpha: 0.92 })
+        .stroke({ color: '#38bdf8', width: 1.5, alpha: 0.9 });
     }
     if (STATION_MAP.adminTable) {
       const atx = STATION_MAP.adminTable.x * tile;
       const aty = STATION_MAP.adminTable.y * tile;
-      g.roundRect(atx - 24, aty - 12, 48, 24, 5).stroke({
+      g.roundRect(atx - 24, aty - 14, 48, 28, 5).stroke({
         color: '#4ade80',
         width: 1.5,
         alpha: 0.72,
       });
     }
 
-    // Hallway CCTV Camera blinking red REC lights when anyone is watching Cams
+    // Hallway CCTV Camera blinking red REC lights anchored on wall-mounted barrels
     const camsOn = Boolean(this.snapshot.camsActive);
     for (const cam of STATION_MAP.cameras ?? []) {
-      const cx = cam.x * tile - 6;
-      const cy = cam.y * tile - 24;
+      const rad = (cam.angle * Math.PI) / 180;
+      const lx = cam.mountX * tile + Math.cos(rad) * 10;
+      const ly = cam.mountY * tile + Math.sin(rad) * 10;
       if (camsOn) {
-        g.circle(cx, cy, 6).fill({ color: '#ef4444', alpha: 0.35 * pulse });
-        g.circle(cx, cy, 2.8).fill({ color: '#f87171', alpha: 0.95 });
+        g.circle(lx, ly, 5.5).fill({ color: '#ef4444', alpha: 0.35 * pulse });
+        g.circle(lx, ly, 2.6).fill({ color: '#f87171', alpha: 0.95 });
       } else {
-        g.circle(cx, cy, 2.2).fill({ color: '#475569', alpha: 0.8 });
+        g.circle(lx, ly, 2.0).fill({ color: '#475569', alpha: 0.8 });
       }
     }
 
@@ -1318,6 +1387,14 @@ export class PixiWorld {
         }
       }
     }
+    for (const obs of STATION_MAP.obstacles ?? []) {
+      if (!obs.blocksVision || obs.shape !== 'rect') continue;
+      const x1 = obs.x * tile;
+      const y1 = obs.y * tile;
+      const x2 = x1 + (obs.w ?? 0) * tile;
+      const y2 = y1 + (obs.h ?? 0) * tile;
+      corners.push({ x: x1, y: y1 }, { x: x2, y: y1 }, { x: x1, y: y2 }, { x: x2, y: y2 });
+    }
     return corners;
   }
 
@@ -1370,7 +1447,25 @@ export class PixiWorld {
       }
     }
 
-    const distPx = Math.min(radius, distTiles * tile + 2);
+    let distPx = Math.min(radius, distTiles * tile + 2);
+    for (const obs of STATION_MAP.obstacles ?? []) {
+      if (!obs.blocksVision || obs.shape !== 'rect') continue;
+      const hit = rayRectIntersectionDist(
+        origin.x,
+        origin.y,
+        cos,
+        sin,
+        distPx,
+        obs.x * tile,
+        obs.y * tile,
+        (obs.x + (obs.w ?? 0)) * tile,
+        (obs.y + (obs.h ?? 0)) * tile,
+      );
+      if (hit !== null && hit + 2 < distPx) {
+        distPx = hit + 2;
+      }
+    }
+
     return {
       x: origin.x + cos * distPx,
       y: origin.y + sin * distPx,

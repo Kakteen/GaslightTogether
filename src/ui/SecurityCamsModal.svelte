@@ -121,7 +121,7 @@
               />
             {/each}
 
-            <!-- Camera FOV cone indicator -->
+            <!-- Wall-mounted camera FOV ring -->
             <circle
               {cx}
               {cy}
@@ -132,7 +132,16 @@
               stroke-dasharray="8 8"
               stroke-width="2"
             />
-            <circle {cx} {cy} r="6" fill="#f87171" fill-opacity="0.7" />
+            {#each (STATION_MAP.cameras ?? []).filter((c) => c.id === feed.id) as camDef (camDef.id)}
+              <circle
+                cx={camDef.mountX * tile}
+                cy={camDef.mountY * tile}
+                r="6"
+                fill="#cbd5e1"
+                stroke="#0b1014"
+                stroke-width="2"
+              />
+            {/each}
 
             {#if !sabotageActive}
               {#each feed.bodies as body (body.id)}
