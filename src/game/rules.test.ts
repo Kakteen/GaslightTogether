@@ -366,8 +366,12 @@ describe('meeting votes, continuation, and win conditions', () => {
     state.sabotageActive = false;
     expect(startMeeting(state, crew.id, 'emergency', 100)).toBe(true);
     state.meeting!.phase = 'voting';
+    const deadCrew = Object.values(state.players).find((player) => player.id !== crew.id && player.role === 'crew')!;
+    deadCrew.alive = false;
+    expect(castVote(state, deadCrew.id, 'skip')).toBe(false);
+    expect(state.meeting!.votes[deadCrew.id]).toBeUndefined();
     for (const player of Object.values(state.players)) {
-      expect(castVote(state, player.id, 'skip')).toBe(true);
+      if (player.alive) expect(castVote(state, player.id, 'skip')).toBe(true);
     }
     expect(allAliveVoted(state)).toBe(true);
 

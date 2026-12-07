@@ -330,4 +330,155 @@ describe('host migration and GameHost handoff', () => {
     expect(snapshots.get('p3')?.killEvent).toBeUndefined();
     expect(snapshots.get('p4')?.killEvent).toBeUndefined();
   });
+
+  it('blocks chat messages from dead players in both playing and meeting phases', () => {
+    const sentChats: Array<{ target?: string; text: string }> = [];
+    const host = new GameHost(
+      'p1',
+      () => roster,
+      (msg, target) => {
+        if (msg.type === 'chat') sentChats.push({ target, text: msg.text });
+      },
+      () => DEFAULT_SETTINGS,
+    );
+    host.onSnapshot((msg) => {
+      if (msg.type === 'chat') sentChats.push({ target: 'p1', text: msg.text });
+    });
+
+    host.start(1000, {
+      p1: 'impostor',
+      p2: 'crew',
+      p3: 'crew',
+      p4: 'crew',
+    });
+    const state = host.getState()!;
+    state.players.p2!.alive = false;
+
+    // Dead player chat during play is rejected
+    host.receive('p2', { type: 'chat', text: 'ghost leak' }, 5_000);
+    expect(sentChats).toHaveLength(0);
+
+    // Start meeting: dead player chat is still rejected, alive player chat is delivered
+    state.phase = 'meeting';
+    state.meeting = {
+      kind: 'emergency',
+      reporter: 'p3',
+      phase: 'discussion',
+      endsAt: 30_000,
+      votes: {},
+      ejectedId: null,
+      ejectedRole: null,
+      outcome: null,
+    };
+    host.receive('p2', { type: 'chat', text: 'p1 killed me!' }, 6_000);
+    expect(sentChats).toHaveLength(0);
+
+    host.receive('p3', { type: 'chat', text: 'Where is p2?' }, 7_000);
+    expect(sentChats.length).toBe(4);
+    expect(sentChats.every((c) => c.text === 'Where is p2?')).toBe(true);
+    host.stop();
+  });
+});
+
+describe('encrypted Nostr relay fallback', () => {
+  it('deduplicates message IDs up to bounded capacity', async () => {
+    const { BoundedIdCache } = await import('./relayFallback');
+    const cache = new BoundedIdCache(3);
+    expect(cache.add('a')).toBe(true);
+    expect(cache.add('a')).toBe(false);
+    expect(cache.add('b')).toBe(true);
+    expect(cache.add('c')).toBe(true);
+    expect(cache.add('d')).toBe(true);
+    expect(cache.size).toBe(3);
+    expect(cache.has('a')).toBe(false);
+    expect(cache.has('d')).toBe(true);
+  });
+
+  it('encrypts room envelopes, isolates room codes, and enforces target peer filtering', async () => {
+    const {
+      decodeEnvelope,
+      deriveRoomKey,
+      deriveRoomTopic,
+      encodeRoomEnvelope,
+    } = await import('./relayFallback');
+
+    const topicA = await deriveRoomTopic('app-id', 'ab3cd');
+    const topicB = await deriveRoomTopic('app-id', 'wxyz9');
+    expect(topicA.topic).not.toBe(topicB.topic);
+    expect(topicA.kind).toBeGreaterThanOrEqual(20_000);
+    expect(topicA.kind).toBeLessThan(30_000);
+
+    const keyA = await deriveRoomKey('app-id', 'AB3CD');
+    const keyB = await deriveRoomKey('app-id', 'WXYZ9');
+
+    const encoded = await encodeRoomEnvelope(keyA, {
+      id: 'msg-1',
+      from: 'host-1',
+      to: 'guest-2',
+      sentAt: 1000,
+      payload: { type: 'lobby', code: 'AB3CD' },
+    });
+
+    const bystanderResult = await decodeEnvelope(encoded, 'guest-3', keyA, () => null);
+    expect(bystanderResult).toBeNull();
+
+    const wrongRoomResult = await decodeEnvelope(encoded, 'guest-2', keyB, () => null);
+    expect(wrongRoomResult).toBeNull();
+
+    const targetResult = await decodeEnvelope(encoded, 'guest-2', keyA, () => null);
+    expect(targetResult?.payload).toEqual({ type: 'lobby', code: 'AB3CD' });
+  });
+
+  it('keeps pairwise ECDH-encrypted role secrets unreadable to other room members', async () => {
+    const {
+      decodeEnvelope,
+      derivePairwiseAesKey,
+      deriveRoomKey,
+      encodePairwiseEnvelope,
+      generateEcdhIdentity,
+    } = await import('./relayFallback');
+
+    const roomKey = await deriveRoomKey('app-id', 'ABCDE');
+    const hostId = await generateEcdhIdentity();
+    const impId = await generateEcdhIdentity();
+    const crewId = await generateEcdhIdentity();
+
+    const hostToImp = await derivePairwiseAesKey(hostId.privateKey, impId.publicKeyB64, 'app-id', 'ABCDE');
+    const impFromHost = await derivePairwiseAesKey(impId.privateKey, hostId.publicKeyB64, 'app-id', 'ABCDE');
+    const crewFromHost = await derivePairwiseAesKey(crewId.privateKey, hostId.publicKeyB64, 'app-id', 'ABCDE');
+
+    expect(hostToImp).not.toBeNull();
+    expect(impFromHost).not.toBeNull();
+    expect(crewFromHost).not.toBeNull();
+
+    const encodedRole = await encodePairwiseEnvelope(hostToImp!, {
+      id: 'role-1',
+      from: 'host-1',
+      to: 'imp-1',
+      sentAt: 1000,
+      payload: { type: 'role', role: 'impostor', allies: ['imp-1'], tasks: [] },
+    });
+
+    // Even if crew forces decoding or guesses targeted envelope, neither target check nor crew's ECDH key can open it
+    expect(await decodeEnvelope(encodedRole, 'crew-1', roomKey, () => crewFromHost)).toBeNull();
+    const tamperedAddress = encodedRole.replace(':imp-1:', ':crew-1:');
+    expect(await decodeEnvelope(tamperedAddress, 'crew-1', roomKey, () => crewFromHost)).toBeNull();
+
+    const decodedForImp = await decodeEnvelope(encodedRole, 'imp-1', roomKey, () => impFromHost);
+    expect(decodedForImp?.payload).toEqual({
+      type: 'role',
+      role: 'impostor',
+      allies: ['imp-1'],
+      tasks: [],
+    });
+  });
+
+  it('bypasses relay throttling for discrete controls and zero-stop inputs', async () => {
+    const { shouldBypassFallbackThrottle } = await import('./relayFallback');
+    expect(shouldBypassFallbackThrottle({ type: 'hello', version: '0.1.0', name: 'A', color: '#ffffff' })).toBe(true);
+    expect(shouldBypassFallbackThrottle({ type: 'chat', text: 'hi' })).toBe(true);
+    expect(shouldBypassFallbackThrottle({ type: 'input', dx: 0, dy: 0, seq: 1 })).toBe(true);
+    expect(shouldBypassFallbackThrottle({ type: 'input', dx: 1, dy: 0, seq: 2 })).toBe(false);
+    expect(shouldBypassFallbackThrottle({ type: 'snapshot', phase: 'playing' })).toBe(false);
+  });
 });

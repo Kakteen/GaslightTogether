@@ -112,7 +112,6 @@
   let joystickActive = $state(false);
   let localInput = $state({ x: 0, y: 0 });
   let shellEl: HTMLElement | undefined = $state();
-  let ghostChatEl: HTMLDivElement | undefined = $state();
   let roleRevealShownFor = $state('');
   let roleRevealPreview = $state<'crew' | 'impostor' | null>(null);
   let activeKillCutscene = $state<{ event: KillEvent; perspective: 'killer' | 'victim' } | null>(null);
@@ -188,7 +187,6 @@
   onMount(() => {
     applyThemeToDocument(prefs);
     setSoundMuted(prefs.muted);
-    directory = attachDiscovery((entries) => (publicLobbies = entries));
 
     const onFullscreenChange = () => {
       isFullscreen = Boolean(document.fullscreenElement);
@@ -273,6 +271,7 @@
     window.addEventListener('beforeunload', handleUnload);
     const invitedCode = extractInviteCode(location);
     if (invitedCode) void connect(false, invitedCode);
+    else ensureDiscoveryAttached();
 
     return () => {
       document.removeEventListener('fullscreenchange', onFullscreenChange);
@@ -296,11 +295,6 @@
 
   $effect(() => {
     if (name.trim()) savePlayerName(name);
-  });
-
-  $effect(() => {
-    void chat.length;
-    if (ghostChatEl) ghostChatEl.scrollTop = ghostChatEl.scrollHeight;
   });
 
   function seedPeerTimestamps(roster: LobbyPlayer[]) {
@@ -399,11 +393,26 @@
       connection?.send({ type: 'pong', sentAt: Number(message.sentAt) }, sender);
       if (!isHost && !gameSnapshot && !players.some((player) => player.id === me)) {
         connection?.send({ type: 'hello', version: CLIENT_VERSION, name, color }, sender);
+      } else if (isHost && !simulation?.getState() && !players.some((player) => player.id === sender)) {
+        connection?.send(
+          {
+            type: 'lobby',
+            players: players as unknown as import('trystero').JsonValue,
+            hostId: me,
+            code,
+            settings: gameSettings as unknown as import('trystero').JsonValue,
+            private: privateRoom,
+          } as unknown as PeerData,
+          sender,
+        );
       }
       return;
     }
     if (message.type === 'pong') {
       lastPong = Date.now();
+      if (!isHost && !gameSnapshot && !players.some((player) => player.id === me)) {
+        connection?.send({ type: 'hello', version: CLIENT_VERSION, name, color }, sender || undefined);
+      }
       return;
     }
     if (isHost && message.type === 'leave') {
@@ -417,6 +426,7 @@
       message.type !== 'color'
     ) {
       simulation?.receive(sender, message);
+      if (message.type === 'chat') return;
     }
     if (isHost && message.type === 'ready') sync();
     if (isHost && message.type === 'color') {
@@ -465,6 +475,9 @@
           },
         ];
       }
+      if (!gameSnapshot && players.length > 1) {
+        status = formatConnectedStatus(code, players.length);
+      }
       sync();
     } else if (message.type === 'lobby' && !isHost && Array.isArray(message.players)) {
       if (hostElectionTimer !== undefined) {
@@ -481,8 +494,8 @@
       const mine = players.find((player) => player.id === me);
       if (mine) {
         color = mine.color;
-        if (!gameSnapshot && status.startsWith('Connected')) {
-          status = `In room ${code} — ${players.length} crew connected`;
+        if (!gameSnapshot && isConnectionStatus(status)) {
+          status = formatConnectedStatus(code, players.length);
         }
       } else if (!simulation && !gameSnapshot) {
         connection?.send({ type: 'hello', version: CLIENT_VERSION, name, color }, hostPeerId);
@@ -517,7 +530,14 @@
         at: Number(message.at ?? Date.now()),
         channel: message.channel === 'ghost' ? 'ghost' : 'crew',
       };
-      chat = [...chat.slice(-60), entry];
+      if (
+        !chat.some(
+          (item) =>
+            item.id === entry.id && item.at === entry.at && item.text === entry.text,
+        )
+      ) {
+        chat = [...chat.slice(-60), entry];
+      }
     } else if (message.type === 'role') {
       ownRole = message.role as 'crew' | 'impostor';
       allies = Array.isArray(message.allies) ? (message.allies as string[]) : [];
@@ -758,6 +778,7 @@
   }
 
   function castBallot(vote: string) {
+    if (!myPlayer()?.alive) return;
     if (!gameSnapshot?.meeting || gameSnapshot.meeting.phase !== 'voting') return;
     if (gameSnapshot.meeting.votedIds.includes(gameSnapshot.selfId)) return;
     myVoteChoice = vote;
@@ -933,6 +954,44 @@
     }
   }
 
+  function ensureDiscoveryAttached() {
+    if (demoMode) return;
+    if (connection && (!isHost || privateRoom || Boolean(simulation?.getState()))) return;
+    if (!directory) {
+      directory = attachDiscovery((entries) => (publicLobbies = entries));
+    }
+  }
+
+  function stopDiscovery() {
+    if (!directory) return;
+    directory.announce(null);
+    void directory.close();
+    directory = null;
+  }
+
+  function isConnectionStatus(current: string): boolean {
+    return (
+      current.startsWith('Searching') ||
+      current.startsWith('Connecting') ||
+      current.startsWith('Connected') ||
+      current.startsWith('Player ') ||
+      current.startsWith('Room open') ||
+      current.startsWith('In room') ||
+      current.startsWith('Connection delayed')
+    );
+  }
+
+  function formatConnectedStatus(roomCode: string, count: number): string {
+    const mode = connection?.getTransportMode();
+    const via =
+      mode === 'p2p'
+        ? 'Direct P2P'
+        : mode === 'relay'
+          ? 'Wi-Fi relay fallback'
+          : 'P2P + relay';
+    return `Connected to ${roomCode} (${via}) — ${count} crew aboard`;
+  }
+
   function sync() {
     if (!connection || demoMode) return;
     connection.send({
@@ -947,17 +1006,18 @@
   }
 
   function announceRoom() {
-    directory?.announce(
-      connection && isHost && !privateRoom && !demoMode
-        ? {
-            code,
-            name: `${name}'s crew`,
-            players: players.length,
-            maxPlayers: gameSettings.maxPlayers,
-            inGame: Boolean(simulation?.getState()),
-          }
-        : null,
-    );
+    if (connection && isHost && !privateRoom && !demoMode && !simulation?.getState()) {
+      ensureDiscoveryAttached();
+      directory?.announce({
+        code,
+        name: `${name}'s crew`,
+        players: players.length,
+        maxPlayers: gameSettings.maxPlayers,
+        inGame: false,
+      });
+    } else {
+      stopDiscovery();
+    }
   }
 
   async function connect(host: boolean, requested?: string) {
@@ -969,10 +1029,13 @@
       hostElectionTimer = undefined;
     }
     if (connection) await connection.leave();
+    if (!host || privateRoom) {
+      stopDiscovery();
+    }
     name = savePlayerName(name);
     color = PLAYER_COLORS.includes(color) ? color : loadSavedColor();
     const roomCode = extractInviteCode(requested) || requested?.trim().toUpperCase() || createRoomCode();
-    status = 'Connecting to public signaling relays…';
+    status = 'Connecting to signaling & relay servers…';
     try {
       connection = await connectLobby(roomCode);
       code = roomCode;
@@ -987,8 +1050,20 @@
       players = [{ id: connection.id, name, color, ready: host, host }];
       simulation = host ? createHostSimulation(connection.id) : null;
       connection.onMessage(apply);
+      connection.onTransportChange?.((mode) => {
+        if (gameSnapshot) return;
+        if (mode === 'offline' && players.length <= 1) {
+          status = 'Unable to reach relays — open Wi-Fi may block WebSockets.';
+          return;
+        }
+        if (players.length > 1 && isConnectionStatus(status)) {
+          status = formatConnectedStatus(code, players.length);
+        }
+      });
       connection.onPeerJoin((peer) => {
-        status = 'Player connected';
+        if (!gameSnapshot && isConnectionStatus(status)) {
+          status = players.length > 1 ? formatConnectedStatus(code, players.length) : 'Player found — syncing lobby…';
+        }
         if (isHost) {
           const now = Date.now();
           peerLastSeen.set(peer, now);
@@ -1056,6 +1131,7 @@
           if (now - lastRecovery > 20_000) {
             lastRecovery = now;
             setRelayConnectivity('online');
+            connection.reconnect();
           }
         }
         if (isHost) {
@@ -1091,7 +1167,9 @@
         }, 1_000);
       }
       location.hash = `/join/${roomCode}`;
-      status = host ? 'Room open — invite your crew' : 'Connected — waiting for lobby state';
+      status = host
+        ? 'Room open — invite your crew'
+        : 'Searching for host (P2P + relay fallback)…';
       announceRoom();
     } catch (error) {
       status =
@@ -1103,6 +1181,7 @@
 
   function sendChat(event: SubmitEvent) {
     event.preventDefault();
+    if (gameSnapshot && !myPlayer()?.alive) return;
     const text = chatDraft.trim().slice(0, 240);
     if (!text || (!connection && !demoMode)) return;
     if (Date.now() - lastLocalChat < 450) return;
@@ -1204,6 +1283,7 @@
     directory?.announce(null);
     location.hash = '';
     status = 'Ready to connect';
+    ensureDiscoveryAttached();
 
     if (activeConnection) {
       exitTimer = window.setTimeout(() => {
@@ -1293,7 +1373,6 @@
     {@const canUseAdmin = atAdminTable()}
     {@const canUseGeneral =
       Boolean(canUsePowerSwitch || nearTaskStation || canUseCams || canUseAdmin)}
-    {@const ghostChatLines = chat.filter((line) => line.channel === 'ghost')}
     {@const myTaskList = STATION_MAP.tasks.filter((t) => assignedTasks.includes(t.id))}
 
     <section class="game-screen">
@@ -1426,19 +1505,11 @@
                 {/if}
 
                 {#if !selfAlive}
-                  <div class="ghost-rail-box">
-                    <div class="ghost-rail-log" bind:this={ghostChatEl}>
-                      {#each ghostChatLines as line, index (`ghost-${line.id}-${line.at}-${index}`)}
-                        <p><b style={`color:${line.color}`}>{line.name}:</b> {line.text}</p>
-                      {:else}
-                        <p class="impostor-brief">Ghost channel silent.</p>
-                      {/each}
-                    </div>
-                    <form onsubmit={sendChat}>
-                      <input bind:value={chatDraft} maxlength="240" placeholder="Ghost chat…" />
-                      <button type="submit">↗</button>
-                    </form>
-                  </div>
+                  <p class="impostor-brief">
+                    {ownRole === 'crew'
+                      ? 'Eliminated — complete remaining tasks as a ghost. Chat and voting disabled.'
+                      : 'Eliminated — spectating match. Chat and voting disabled.'}
+                  </p>
                 {/if}
               </div>
             {/if}

@@ -3,23 +3,33 @@ import type { NostrRoomConfig } from 'trystero';
 export const APP_ID = 'kakteen/gaslight-together';
 export const CLIENT_VERSION = '0.1.0';
 
-// Trystero configures peer ICE servers. Keep this central so operators can add TURN later.
+// Trystero configures peer ICE servers. Includes port-3478 and port-80 STUN endpoints
+// alongside port-19302 so networks blocking UDP 19302 can still gather reflexive candidates.
+// Operators can add a TURN relay here if strict symmetric NATs require WebRTC media/data relay.
 export const ICE_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: 'stun:stun.relay.metered.ca:80' },
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
-  { urls: 'stun:stun2.l.google.com:19302' },
 ];
 
-// Curated free public Nostr signaling relays for WebRTC peer discovery (no backend server).
-// Excludes paywalled/rate-limited default relays such as wss://nostr.azzamo.net; public relays
-// and STUN still rely on third-party uptime and direct UDP traversal across peers' networks.
+// Curated free public Nostr signaling relays for WebRTC peer discovery & encrypted relay fallback.
+// Public relays and STUN rely on third-party uptime; open Wi-Fi networks that isolate clients
+// or block UDP peer-to-peer traffic automatically fall back to encrypted Nostr relay transport.
 export const SIGNALING_RELAYS: string[] = [
-  'wss://relay.primal.net',
+  'wss://nos.lol',
   'wss://relay.snort.social',
   'wss://relay.nostr.net',
-  'wss://relay.ditto.pub',
+  'wss://relay.primal.net',
   'wss://bucket.coracle.social',
   'wss://yabu.me',
+];
+
+export const RELAY_FALLBACK_URLS: string[] = [
+  'wss://nos.lol',
+  'wss://relay.snort.social',
+  'wss://relay.nostr.net',
+  'wss://relay.primal.net',
 ];
 
 export const TRYSTERO_CONFIG: NostrRoomConfig = {
@@ -29,5 +39,8 @@ export const TRYSTERO_CONFIG: NostrRoomConfig = {
     warnOnRelayFailure: false,
     redundancy: SIGNALING_RELAYS.length,
   },
-  rtcConfig: { iceServers: ICE_SERVERS },
+  rtcConfig: {
+    iceServers: ICE_SERVERS,
+    iceCandidatePoolSize: 2,
+  },
 };

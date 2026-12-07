@@ -279,14 +279,6 @@ export class DemoBotController {
           { type: 'input', dx: dx / mag, dy: dy / mag, seq: brain.seq },
           now,
         );
-        if (now - brain.ghostChatAt > 25_000 && Math.random() < 0.08) {
-          brain.ghostChatAt = now;
-          this.host.receive(
-            bot.id,
-            { type: 'chat', text: 'Watching The Skeld from ghost comms…' },
-            now,
-          );
-        }
         continue;
       }
 

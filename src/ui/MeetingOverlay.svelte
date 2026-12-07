@@ -55,7 +55,7 @@
     if (timer !== undefined) window.clearInterval(timer);
   });
 
-  const visibleChat = $derived(chat.filter((line) => !selfAlive || line.channel === 'crew'));
+  const visibleChat = $derived(chat.filter((line) => line.channel === 'crew'));
   const secondsLeft = $derived(Math.max(0, Math.ceil((meetingInfo.endsAt - nowMs) / 1000)));
   const hasVoted = $derived(meetingInfo.votedIds.includes(selfId));
   const allVotes = $derived(meetingInfo.votes);
@@ -122,6 +122,12 @@
           </div>
         {/if}
 
+        {#if !selfAlive && meetingInfo.phase !== 'reveal'}
+          <div class="spectator-banner" role="status">
+            YOU ARE ELIMINATED — SPECTATING ONLY (DEAD PLAYERS CANNOT VOTE OR CHAT)
+          </div>
+        {/if}
+
         <div class="vote-list">
           {#each meetingInfo.players as candidate (candidate.id)}
             {@const voterList = allVotes
@@ -135,6 +141,7 @@
               class="vote-card"
               class:my-vote={myVoteChoice === candidate.id}
               class:dead-candidate={!candidate.alive}
+              class:spectator={!selfAlive}
               disabled={meetingInfo.phase !== 'voting' || !selfAlive || !candidate.alive || hasVoted}
               onclick={() => onVote(candidate.id)}
             >
@@ -176,6 +183,7 @@
           <button
             class="vote-card skip-vote"
             class:my-vote={myVoteChoice === 'skip'}
+            class:spectator={!selfAlive}
             disabled={meetingInfo.phase !== 'voting' || !selfAlive || hasVoted}
             onclick={() => onVote('skip')}
           >
@@ -202,15 +210,14 @@
 
       <div class="meeting-chat">
         <div class="meeting-chat-head">
-          <span>{selfAlive ? 'MEETING COMMS' : 'MEETING + GHOST COMMS'}</span>
-          <span>{selfAlive ? 'CREW CHANNEL' : 'GHOST PRIVATE SEND'}</span>
+          <span>MEETING COMMS</span>
+          <span>{selfAlive ? 'CREW CHANNEL' : 'READ ONLY · DEAD'}</span>
         </div>
         <div class="meeting-chat-log" bind:this={chatLogEl}>
           {#each visibleChat as line, index (`${line.id}-${line.at}-${index}`)}
-            <div class="chat-entry" class:ghost-entry={line.channel === 'ghost'}>
-              <CrewAvatar color={line.color} alive={line.channel !== 'ghost'} size={18} />
+            <div class="chat-entry">
+              <CrewAvatar color={line.color} alive={true} size={18} />
               <div class="chat-entry-body">
-                {#if line.channel === 'ghost'}<small>[GHOST]</small>{/if}
                 <b>{line.name}</b>
                 <span>{line.text}</span>
               </div>
@@ -219,14 +226,18 @@
             <p class="empty-comms">No transmissions yet. Share where you were.</p>
           {/each}
         </div>
-        <form onsubmit={onSendChat}>
-          <input
-            bind:value={chatDraft}
-            maxlength="240"
-            placeholder={selfAlive ? 'Transmit to crew…' : 'Whisper in ghost chat…'}
-          />
-          <button type="submit">SEND</button>
-        </form>
+        {#if selfAlive}
+          <form onsubmit={onSendChat}>
+            <input
+              bind:value={chatDraft}
+              maxlength="240"
+              placeholder="Transmit to crew…"
+            />
+            <button type="submit">SEND</button>
+          </form>
+        {:else}
+          <p class="chat-locked-note">Eliminated players cannot send chat messages.</p>
+        {/if}
       </div>
     </div>
   </div>
@@ -384,11 +395,29 @@
     border-color: var(--acid);
     box-shadow: inset 0 0 0 1px var(--acid);
   }
+  .spectator-banner {
+    padding: 8px 12px;
+    border: 1px solid rgba(242, 95, 76, 0.45);
+    border-radius: 9px;
+    background: rgba(242, 95, 76, 0.1);
+    color: var(--coral);
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+  }
   .vote-card.dead-candidate {
     opacity: 0.44;
   }
+  .vote-card.spectator {
+    opacity: 0.52;
+    cursor: not-allowed;
+  }
   .vote-card:disabled {
     cursor: default;
+  }
+  .vote-card.spectator:disabled {
+    cursor: not-allowed;
   }
   .vote-card-top {
     display: flex;
@@ -512,6 +541,16 @@
     margin: auto;
     color: var(--muted);
     font-size: 12px;
+  }
+  .chat-locked-note {
+    margin: 10px 0 0;
+    padding: 10px 12px 0;
+    border-top: 1px solid var(--line);
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--muted);
+    letter-spacing: 0.04em;
+    text-align: center;
   }
   .meeting-chat form {
     display: flex;

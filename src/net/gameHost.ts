@@ -236,25 +236,7 @@ export class GameHost {
       }
 
       const gamePlayer = this.state.players[peerId];
-      if (!gamePlayer) return;
-      if (!gamePlayer.alive) {
-        const ghostIds = Object.values(this.state.players)
-          .filter((player) => !player.alive)
-          .map((player) => player.id);
-        this.sendToRecipients(
-          {
-            type: 'chat',
-            id: peerId,
-            name: gamePlayer.name,
-            color: gamePlayer.color,
-            text,
-            at: now,
-            channel: 'ghost',
-          },
-          ghostIds,
-        );
-        return;
-      }
+      if (!gamePlayer || !gamePlayer.alive) return;
 
       if (this.state.phase === 'meeting' || this.state.phase === 'ended') {
         const channel: ChatChannel = 'crew';

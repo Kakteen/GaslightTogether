@@ -37,7 +37,7 @@ For a map, add a JSON file under `src/maps/` with `tileSize`, `width`, `height`,
 
 ## Networking limits
 
-The lobby creator is authoritative and sends each peer private role/task data plus a snapshot filtered to that peer's vision. Signaling uses Trystero's public Nostr relays and WebRTC uses the public STUN list in `src/net/config.ts`. Relay availability and restrictive NATs can prevent a match from connecting; some networks need a TURN relay, which this no-service setup does not provide. Peer-to-peer traffic exposes network addresses to other participants. There is no host migration: leaving ends that host's match gracefully. Short interface tones are synthesized locally; the MVP has no music or voice chat.
+The lobby creator is authoritative and sends each peer private role/task data plus a snapshot filtered to that peer's vision. Signaling uses Trystero's public Nostr relays and WebRTC uses the public STUN list in `src/net/config.ts` (including port 3478/80 and 19302 endpoints). When restrictive NATs or open Wi-Fi networks block direct UDP peer-to-peer WebRTC connections, `GaslightTogether` automatically falls back to encrypted ephemeral Nostr WebSocket relay transport (`wss://` on port 443), with pairwise P2P ECDH encryption for private role and snapshot packets; operators can also configure a TURN server in `src/net/config.ts` for direct WebRTC relay if desired. Relay availability and WebSocket filtering on locked-down captive portals can still affect connectivity. Short interface tones are synthesized locally; there is no music or voice chat.
 
 ## Checks
 
