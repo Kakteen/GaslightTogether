@@ -5,7 +5,7 @@
   import { connectLobby, createRoomCode, type LobbyConnection, type PeerData } from '../net/lobby';
   import { CLIENT_VERSION } from '../net/config';
   import { applyHostPromotion, electFallbackHost, pickRandomNextHost } from '../net/hostMigration';
-  import { buildInviteUrl, extractInviteCode } from '../net/invite';
+  import { buildInviteShareData, buildInviteUrl, extractInviteCode } from '../net/invite';
   import {
     isClientMessage,
     isServerMessage,
@@ -1142,6 +1142,23 @@
     }
   }
 
+  async function shareInvite() {
+    const shareData = buildInviteShareData(code, name);
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share(shareData);
+        status = `Invite shared: ${shareData.url}`;
+        return;
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') {
+          return;
+        }
+        // Fall through to copy fallback if share sheet is blocked/unsupported.
+      }
+    }
+    await copyInvite();
+  }
+
   function exitRoom() {
     const activeConnection = connection;
     const wasHost = isHost;
@@ -1808,6 +1825,7 @@
       {status}
       {isFullscreen}
       onCopyInvite={copyInvite}
+      onShareInvite={shareInvite}
       onChooseColor={chooseColor}
       onSync={sync}
       onKick={(target) => sendAction('kick', { target })}

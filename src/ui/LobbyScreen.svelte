@@ -28,6 +28,7 @@
     status,
     isFullscreen,
     onCopyInvite,
+    onShareInvite,
     onChooseColor,
     onSync,
     onKick,
@@ -51,6 +52,7 @@
     status: string;
     isFullscreen: boolean;
     onCopyInvite: () => void;
+    onShareInvite: () => void;
     onChooseColor: (swatch: string) => void;
     onSync: () => void;
     onKick: (playerId: string) => void;
@@ -78,13 +80,22 @@
       <div class="head-title-row">
         <h2>{demoMode ? 'Solo' : 'Room'} <em>{code}</em></h2>
         {#if !demoMode}
-          <button
-            class="invite-btn"
-            title={buildInviteUrl(code)}
-            onclick={onCopyInvite}
-          >
-            COPY INVITE · {code}
-          </button>
+          <div class="invite-actions">
+            <button
+              class="invite-btn"
+              title={buildInviteUrl(code)}
+              onclick={onCopyInvite}
+            >
+              COPY INVITE · {code}
+            </button>
+            <button
+              class="invite-btn share-btn"
+              title={`Share ${buildInviteUrl(code)}`}
+              onclick={onShareInvite}
+            >
+              SHARE INVITE ↗
+            </button>
+          </div>
         {/if}
       </div>
     </div>
@@ -365,6 +376,12 @@
     font-style: normal;
     color: var(--acid);
   }
+  .invite-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
   .invite-btn,
   .nav-btn,
   .leave-btn {
@@ -379,6 +396,10 @@
     font-weight: 600;
     letter-spacing: 0.06em;
     white-space: nowrap;
+  }
+  .share-btn {
+    border-color: color-mix(in srgb, var(--acid) 45%, var(--line));
+    color: var(--acid);
   }
   .invite-btn:hover,
   .nav-btn:hover {

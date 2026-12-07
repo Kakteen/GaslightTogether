@@ -12,6 +12,24 @@ export function buildInviteUrl(roomCode: string): string {
   return code ? `${CANONICAL_GAME_URL}/#/join/${code}` : `${CANONICAL_GAME_URL}/`;
 }
 
+export function buildInviteShareData(
+  roomCode: string,
+  hostName?: string,
+): { title: string; text: string; url: string } {
+  const code = normalizeRoomCode(roomCode);
+  const url = buildInviteUrl(code);
+  const pilot = hostName?.trim();
+  return {
+    title: code ? `Join GaslightTogether · Room ${code}` : 'GaslightTogether',
+    text: code
+      ? pilot
+        ? `${pilot} invited you to GaslightTogether (Room ${code})`
+        : `Join my GaslightTogether mission (Room ${code})`
+      : 'Join GaslightTogether',
+    url,
+  };
+}
+
 export function extractInviteCode(
   source: string | { hash?: string; search?: string } | null | undefined,
 ): string {

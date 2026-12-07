@@ -4,7 +4,12 @@ import { createGameState } from '../game/rules';
 import { SIGNALING_RELAYS, TRYSTERO_CONFIG } from './config';
 import { GameHost } from './gameHost';
 import { applyHostPromotion, electFallbackHost, pickRandomNextHost } from './hostMigration';
-import { buildInviteUrl, CANONICAL_GAME_URL, extractInviteCode } from './invite';
+import {
+  buildInviteShareData,
+  buildInviteUrl,
+  CANONICAL_GAME_URL,
+  extractInviteCode,
+} from './invite';
 import { createRoomCode } from './lobby';
 import { isClientMessage, isServerMessage, type LobbyPlayer } from './protocol';
 import {
@@ -40,6 +45,11 @@ describe('room codes', () => {
     expect(extractInviteCode({ hash: '#/join/q8w4r', search: '' })).toBe('Q8W4R');
     expect(extractInviteCode({ hash: '', search: '?join=m2n9v' })).toBe('M2N9V');
     expect(extractInviteCode('https://kakteen.github.io/GaslightTogether')).toBe('');
+    expect(buildInviteShareData('ab3cd', 'Kaktus')).toEqual({
+      title: 'Join GaslightTogether · Room AB3CD',
+      text: 'Kaktus invited you to GaslightTogether (Room AB3CD)',
+      url: 'https://kakteen.github.io/GaslightTogether/#/join/AB3CD',
+    });
   });
 
   it('persists and validates player names and suit colors in storage', () => {
