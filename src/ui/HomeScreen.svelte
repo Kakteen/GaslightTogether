@@ -1,15 +1,19 @@
 <script lang="ts">
+  import { PLAYER_COLORS } from '../game/defaults';
   import { CLIENT_VERSION } from '../net/config';
   import type { PublicListing } from '../net/discovery';
+  import { extractInviteCode } from '../net/invite';
   import { STATION_MAP } from '../game/map';
   import CrewAvatar from './CrewAvatar.svelte';
 
   let {
     name = $bindable('Pilot'),
     codeInput = $bindable(''),
+    color = PLAYER_COLORS[0]!,
     status,
     publicLobbies,
     isFullscreen,
+    onChooseColor,
     onConnect,
     onStartDemo,
     onOpenSettings,
@@ -17,14 +21,22 @@
   }: {
     name: string;
     codeInput: string;
+    color: string;
     status: string;
     publicLobbies: PublicListing[];
     isFullscreen: boolean;
+    onChooseColor: (swatch: string) => void;
     onConnect: (host: boolean, requested?: string) => void;
     onStartDemo: () => void;
     onOpenSettings: () => void;
     onToggleFullscreen: () => void;
   } = $props();
+
+  function handleCodeInput(event: Event) {
+    const raw = (event.currentTarget as HTMLInputElement).value;
+    const extracted = raw.length > 5 ? extractInviteCode(raw) : '';
+    codeInput = extracted || raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
+  }
 </script>
 
 <div class="home-shell">
@@ -63,8 +75,24 @@
       </p>
 
       <div class="form-stack">
-        <label class="field-label" for="pilot-name">CALLSIGN</label>
+        <div class="identity-head">
+          <label class="field-label" for="pilot-name">CALLSIGN &amp; SUIT</label>
+          <CrewAvatar {color} size={24} />
+        </div>
         <input id="pilot-name" maxlength="18" bind:value={name} placeholder="Enter your callsign" />
+        <div class="home-swatches" role="group" aria-label="Persistent suit color">
+          {#each PLAYER_COLORS as swatch (swatch)}
+            <button
+              type="button"
+              class="home-swatch"
+              class:selected={color === swatch}
+              style={`--swatch:${swatch}`}
+              aria-label={`Select suit color ${swatch}`}
+              aria-pressed={color === swatch}
+              onclick={() => onChooseColor(swatch)}
+            ></button>
+          {/each}
+        </div>
 
         <button class="primary-launch" onclick={() => onConnect(true)}>
           <span>CREATE MISSION ROOM</span>
@@ -73,11 +101,10 @@
 
         <div class="join-row">
           <input
-            bind:value={codeInput}
-            maxlength="5"
-            placeholder="CODE"
-            aria-label="Room code"
-            oninput={() => (codeInput = codeInput.toUpperCase())}
+            value={codeInput}
+            placeholder="CODE OR LINK"
+            aria-label="Room code or invite link"
+            oninput={handleCodeInput}
           />
           <button
             class="secondary-btn"
@@ -293,6 +320,37 @@
     font-size: 10px;
     letter-spacing: 0.07em;
     color: var(--muted);
+  }
+  .identity-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .home-swatches {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 2px;
+  }
+  .home-swatch {
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 2px solid rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+    background: var(--swatch);
+    cursor: pointer;
+    transition: transform 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+  }
+  .home-swatch:hover {
+    transform: scale(1.1);
+    border-color: var(--text-strong);
+  }
+  .home-swatch.selected {
+    border-color: var(--text-strong);
+    box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--acid);
+    transform: scale(1.08);
   }
   input {
     width: 100%;

@@ -4,8 +4,18 @@ import { createGameState } from '../game/rules';
 import { SIGNALING_RELAYS, TRYSTERO_CONFIG } from './config';
 import { GameHost } from './gameHost';
 import { applyHostPromotion, electFallbackHost, pickRandomNextHost } from './hostMigration';
+import { buildInviteUrl, CANONICAL_GAME_URL, extractInviteCode } from './invite';
 import { createRoomCode } from './lobby';
 import { isClientMessage, isServerMessage, type LobbyPlayer } from './protocol';
+import {
+  loadSavedColor,
+  loadSavedName,
+  PLAYER_COLOR_STORAGE_KEY,
+  PLAYER_NAME_STORAGE_KEY,
+  savePlayerColor,
+  savePlayerName,
+  type StorageLike,
+} from '../ui/profile';
 
 describe('room codes', () => {
   it('creates five uppercase characters from the room-code alphabet', () => {
@@ -13,6 +23,44 @@ describe('room codes', () => {
     expect(code).toMatch(/^[A-HJ-NP-Z2-9]{5}$/);
     expect(SIGNALING_RELAYS.some((url) => url.includes('azzamo'))).toBe(false);
     expect(TRYSTERO_CONFIG.relayConfig?.warnOnRelayFailure).toBe(false);
+  });
+
+  it('builds canonical GitHub Pages invite links and parses invite codes cleanly', () => {
+    expect(CANONICAL_GAME_URL).toBe('https://kakteen.github.io/GaslightTogether');
+    expect(buildInviteUrl('ab3cd')).toBe('https://kakteen.github.io/GaslightTogether/#/join/AB3CD');
+    expect(extractInviteCode('https://kakteen.github.io/GaslightTogether/#/join/ab3cd')).toBe(
+      'AB3CD',
+    );
+    expect(extractInviteCode('https://kakteen.github.io/GaslightTogether#/join/x9y2z')).toBe(
+      'X9Y2Z',
+    );
+    expect(extractInviteCode('https://kakteen.github.io/GaslightTogether?room=k7m4p')).toBe(
+      'K7M4P',
+    );
+    expect(extractInviteCode({ hash: '#/join/q8w4r', search: '' })).toBe('Q8W4R');
+    expect(extractInviteCode({ hash: '', search: '?join=m2n9v' })).toBe('M2N9V');
+    expect(extractInviteCode('https://kakteen.github.io/GaslightTogether')).toBe('');
+  });
+
+  it('persists and validates player names and suit colors in storage', () => {
+    const backing = new Map<string, string>();
+    const storage: StorageLike = {
+      getItem: (key) => backing.get(key) ?? null,
+      setItem: (key, value) => backing.set(key, value),
+    };
+    expect(loadSavedName(storage)).toBe('Pilot');
+    expect(loadSavedColor(storage)).toBe('#f06b55');
+
+    expect(savePlayerName('  Captain Kaktus  ', storage)).toBe('Captain Kaktus');
+    expect(savePlayerColor('#55b9e8', storage)).toBe('#55b9e8');
+    expect(backing.get(PLAYER_NAME_STORAGE_KEY)).toBe('Captain Kaktus');
+    expect(backing.get(PLAYER_COLOR_STORAGE_KEY)).toBe('#55b9e8');
+
+    expect(loadSavedName(storage)).toBe('Captain Kaktus');
+    expect(loadSavedColor(storage)).toBe('#55b9e8');
+
+    backing.set(PLAYER_COLOR_STORAGE_KEY, '#not-a-suit');
+    expect(loadSavedColor(storage)).toBe('#f06b55');
   });
 });
 

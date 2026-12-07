@@ -1,6 +1,7 @@
 <script lang="ts">
   import { PLAYER_COLORS } from '../game/defaults';
   import type { ChatChannel, GameSettings } from '../game/types';
+  import { buildInviteUrl } from '../net/invite';
   import type { LobbyPlayer } from '../net/protocol';
   import CrewAvatar from './CrewAvatar.svelte';
 
@@ -77,7 +78,13 @@
       <div class="head-title-row">
         <h2>{demoMode ? 'Solo' : 'Room'} <em>{code}</em></h2>
         {#if !demoMode}
-          <button class="invite-btn" onclick={onCopyInvite}>COPY INVITE · #{`/join/${code}`}</button>
+          <button
+            class="invite-btn"
+            title={buildInviteUrl(code)}
+            onclick={onCopyInvite}
+          >
+            COPY INVITE · {code}
+          </button>
         {/if}
       </div>
     </div>

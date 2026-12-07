@@ -5,6 +5,7 @@
   import { connectLobby, createRoomCode, type LobbyConnection, type PeerData } from '../net/lobby';
   import { CLIENT_VERSION } from '../net/config';
   import { applyHostPromotion, electFallbackHost, pickRandomNextHost } from '../net/hostMigration';
+  import { buildInviteUrl, extractInviteCode } from '../net/invite';
   import {
     isClientMessage,
     isServerMessage,
@@ -50,6 +51,12 @@
     THEMES,
     type AppPreferences,
   } from './themes';
+  import {
+    loadSavedColor,
+    loadSavedName,
+    savePlayerColor,
+    savePlayerName,
+  } from './profile';
 
   interface ChatLine {
     id: string;
@@ -60,10 +67,10 @@
     channel: ChatChannel;
   }
 
-  let name = $state(localStorage.getItem('gaslighttogether-name') ?? 'Pilot');
-  let codeInput = $state(location.hash.match(/join\/([A-Z0-9]{5})/i)?.[1] ?? '');
+  let name = $state(loadSavedName());
+  let codeInput = $state(extractInviteCode(location));
   let code = $state('');
-  let color = $state(PLAYER_COLORS[0]!);
+  let color = $state(loadSavedColor());
   let connection = $state<LobbyConnection | null>(null);
   let players = $state<LobbyPlayer[]>([]);
   let status = $state('Ready to connect');
@@ -251,16 +258,26 @@
       void connection.leave();
     };
 
+    const onHashChange = () => {
+      const nextCode = extractInviteCode(location);
+      if (nextCode && !demoMode && nextCode !== code) {
+        codeInput = nextCode;
+        void connect(false, nextCode);
+      }
+    };
+
     document.addEventListener('fullscreenchange', onFullscreenChange);
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('hashchange', onHashChange);
     window.addEventListener('pagehide', handleUnload);
     window.addEventListener('beforeunload', handleUnload);
-    const invitedCode = location.hash.match(/join\/([A-Z0-9]{5})/i)?.[1];
+    const invitedCode = extractInviteCode(location);
     if (invitedCode) void connect(false, invitedCode);
 
     return () => {
       document.removeEventListener('fullscreenchange', onFullscreenChange);
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('hashchange', onHashChange);
       window.removeEventListener('pagehide', handleUnload);
       window.removeEventListener('beforeunload', handleUnload);
       if (heartbeat !== undefined) window.clearInterval(heartbeat);
@@ -275,6 +292,10 @@
   $effect(() => {
     applyThemeToDocument(prefs);
     setSoundMuted(prefs.muted);
+  });
+
+  $effect(() => {
+    if (name.trim()) savePlayerName(name);
   });
 
   $effect(() => {
@@ -483,6 +504,7 @@
         code = '';
         isHost = false;
         chat = [];
+        color = loadSavedColor();
         clearMatchUi();
         location.hash = '';
       }
@@ -554,6 +576,7 @@
       hostPeerId = '';
       isHost = false;
       chat = [];
+      color = loadSavedColor();
       clearMatchUi();
       location.hash = '';
     }
@@ -579,6 +602,12 @@
     demoMeetingPreview = null;
   }
 
+  function chooseHomeColor(swatch: string) {
+    if (!PLAYER_COLORS.includes(swatch)) return;
+    playUiTone(620);
+    color = savePlayerColor(swatch);
+  }
+
   function assignPlayerColor(playerId: string, swatch: string) {
     if (!isHost || simulation?.getState()) return;
     if (!PLAYER_COLORS.includes(swatch)) return;
@@ -587,7 +616,7 @@
     players = players.map((player) =>
       player.id === playerId ? { ...player, color: swatch } : player,
     );
-    if (playerId === me) color = swatch;
+    if (playerId === me) color = savePlayerColor(swatch);
     sync();
   }
 
@@ -599,9 +628,11 @@
       return;
     }
     playUiTone(620);
+    savePlayerColor(swatch);
     if (isHost) {
       assignPlayerColor(me, swatch);
     } else {
+      color = swatch;
       connection?.send({ type: 'color', color: swatch }, hostPeerId || undefined);
     }
   }
@@ -628,8 +659,8 @@
     simulation?.stop();
     demoBots?.stop();
     demoBots = null;
-    name = name.trim().slice(0, 18) || 'Pilot';
-    localStorage.setItem('gaslighttogether-name', name);
+    name = savePlayerName(name);
+    color = PLAYER_COLORS.includes(color) ? color : loadSavedColor();
     demoMode = true;
     isHost = true;
     code = 'DEMO1';
@@ -938,9 +969,9 @@
       hostElectionTimer = undefined;
     }
     if (connection) await connection.leave();
-    name = name.trim().slice(0, 18) || 'Pilot';
-    localStorage.setItem('gaslighttogether-name', name);
-    const roomCode = requested?.trim().toUpperCase() || createRoomCode();
+    name = savePlayerName(name);
+    color = PLAYER_COLORS.includes(color) ? color : loadSavedColor();
+    const roomCode = extractInviteCode(requested) || requested?.trim().toUpperCase() || createRoomCode();
     status = 'Connecting to public signaling relays…';
     try {
       connection = await connectLobby(roomCode);
@@ -995,6 +1026,7 @@
               hostPeerId = '';
               isHost = false;
               chat = [];
+              color = loadSavedColor();
               clearMatchUi();
               location.hash = '';
               return;
@@ -1083,9 +1115,31 @@
     chatDraft = '';
   }
 
-  function copyInvite() {
-    void navigator.clipboard.writeText(`${location.origin}${location.pathname}#/join/${code}`);
-    status = 'Invite link copied';
+  async function copyInvite() {
+    const inviteUrl = buildInviteUrl(code);
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(inviteUrl);
+        status = `Invite link copied: ${inviteUrl}`;
+        return;
+      }
+    } catch {
+      // Fall through to execCommand copy fallback for iframe/restricted contexts.
+    }
+    try {
+      const area = document.createElement('textarea');
+      area.value = inviteUrl;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      const copied = document.execCommand('copy');
+      document.body.removeChild(area);
+      status = copied ? `Invite link copied: ${inviteUrl}` : `Share link: ${inviteUrl}`;
+    } catch {
+      status = `Share link: ${inviteUrl}`;
+    }
   }
 
   function exitRoom() {
@@ -1128,6 +1182,7 @@
     kickedPeers = [];
     peerLastSeen.clear();
     peerJoinedAt.clear();
+    color = loadSavedColor();
     clearMatchUi();
     directory?.announce(null);
     location.hash = '';
@@ -1728,9 +1783,11 @@
     <HomeScreen
       bind:name
       bind:codeInput
+      {color}
       {status}
       {publicLobbies}
       {isFullscreen}
+      onChooseColor={chooseHomeColor}
       onConnect={connect}
       onStartDemo={startDemoLobby}
       onOpenSettings={() => (settingsOpen = true)}
