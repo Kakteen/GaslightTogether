@@ -518,10 +518,6 @@
     line-height: 1.4;
     color: var(--text);
   }
-  .chat-entry.ghost-entry {
-    opacity: 0.78;
-    border: 1px dashed var(--line);
-  }
   .chat-entry-body {
     min-width: 0;
     flex: 1;
@@ -530,12 +526,6 @@
   .chat-entry-body b {
     margin-right: 6px;
     color: var(--text-strong);
-  }
-  .chat-entry-body small {
-    font-family: var(--mono);
-    font-size: 9px;
-    color: var(--acid);
-    margin-right: 5px;
   }
   .empty-comms {
     margin: auto;

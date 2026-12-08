@@ -2,8 +2,10 @@
   import { PLAYER_COLORS } from '../game/defaults';
   import type { ChatChannel, GameSettings } from '../game/types';
   import { buildInviteUrl } from '../net/invite';
+  import type { TransportMode } from '../net/lobby';
   import type { LobbyPlayer } from '../net/protocol';
   import CrewAvatar from './CrewAvatar.svelte';
+  import PingIndicator from './PingIndicator.svelte';
 
   export interface LobbyChatLine {
     id: string;
@@ -27,6 +29,8 @@
     chatDraft = $bindable(''),
     status,
     isFullscreen,
+    rttMs = null,
+    transportMode = 'connecting',
     onCopyInvite,
     onShareInvite,
     onChooseColor,
@@ -36,6 +40,7 @@
     onToggleReady,
     onSendChat,
     onOpenSettings,
+    onOpenNetwork,
     onToggleFullscreen,
     onExit,
   }: {
@@ -51,6 +56,8 @@
     chatDraft: string;
     status: string;
     isFullscreen: boolean;
+    rttMs?: number | null;
+    transportMode?: TransportMode;
     onCopyInvite: () => void;
     onShareInvite: () => void;
     onChooseColor: (swatch: string) => void;
@@ -60,6 +67,7 @@
     onToggleReady: () => void;
     onSendChat: (event: SubmitEvent) => void;
     onOpenSettings: () => void;
+    onOpenNetwork?: () => void;
     onToggleFullscreen: () => void;
     onExit: () => void;
   } = $props();
@@ -100,6 +108,14 @@
       </div>
     </div>
     <div class="head-actions">
+      <PingIndicator
+        {rttMs}
+        {transportMode}
+        {demoMode}
+        {isHost}
+        peerCount={players.length}
+        onClick={() => (onOpenNetwork ? onOpenNetwork() : onOpenSettings())}
+      />
       <button class="nav-btn" onclick={onToggleFullscreen}>
         {isFullscreen ? 'EXIT FULLSCREEN' : 'FULLSCREEN'}
       </button>

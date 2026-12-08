@@ -1,23 +1,54 @@
 <script lang="ts">
   import { THEMES, type AppPreferences, type ThemeId, type TouchPadMode } from './themes';
   import { playUiTone } from './sound';
+  import type { LobbyDiagnostics } from '../net/lobby';
+  import {
+    isValidIceUrl,
+    isValidRelayUrl,
+    loadNetworkSettings,
+    normalizeRelayList,
+    resetNetworkSettings,
+    saveNetworkSettings,
+  } from '../net/networkSettings';
+
+  export type SettingsTab = 'themes' | 'audio' | 'controls' | 'network';
 
   let {
     prefs,
     volume,
+    initialTab = 'themes',
+    diagnostics = null,
+    rttMs = null,
+    demoMode = false,
+    onReconnect,
+    onNetworkSettingsChanged,
     onUpdatePrefs,
     onUpdateVolume,
     onClose,
   }: {
     prefs: AppPreferences;
     volume: number;
+    initialTab?: SettingsTab;
+    diagnostics?: LobbyDiagnostics | null;
+    rttMs?: number | null;
+    demoMode?: boolean;
+    onReconnect?: () => void;
+    onNetworkSettingsChanged?: () => void;
     onUpdatePrefs: (next: AppPreferences) => void;
     onUpdateVolume: (vol: number) => void;
     onClose: () => void;
   } = $props();
 
-  let activeTab = $state<'themes' | 'audio' | 'controls'>('themes');
+  let activeTab = $derived<SettingsTab>(initialTab);
   const themeList = Object.values(THEMES);
+
+  const initialNet = loadNetworkSettings();
+  let preferRelay = $state(initialNet.preferRelay);
+  let customRelaysText = $state(initialNet.customRelays.join('\n'));
+  let turnUrl = $state(initialNet.customTurn?.urls ?? '');
+  let turnUsername = $state(initialNet.customTurn?.username ?? '');
+  let turnCredential = $state(initialNet.customTurn?.credential ?? '');
+  let networkFeedback = $state('');
 
   function selectTheme(id: ThemeId) {
     playUiTone(620);
@@ -33,6 +64,52 @@
   function setTouchMode(mode: TouchPadMode) {
     playUiTone(520);
     onUpdatePrefs({ ...prefs, touchPadMode: mode });
+  }
+
+  function saveNetworkForm() {
+    const rawLines = customRelaysText
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const invalidRelays = rawLines.filter((line) => !isValidRelayUrl(line));
+    if (invalidRelays.length > 0) {
+      networkFeedback = `Invalid relay URL (must start with wss://): ${invalidRelays[0]}`;
+      return;
+    }
+    const trimmedTurn = turnUrl.trim();
+    if (trimmedTurn && !isValidIceUrl(trimmedTurn)) {
+      networkFeedback = 'TURN/STUN URL must start with turn:, turns:, stun:, or stuns:.';
+      return;
+    }
+    const saved = saveNetworkSettings({
+      customRelays: normalizeRelayList(rawLines),
+      customTurn: trimmedTurn
+        ? {
+            urls: trimmedTurn,
+            username: turnUsername.trim(),
+            credential: turnCredential,
+          }
+        : null,
+      preferRelay,
+    });
+    customRelaysText = saved.customRelays.join('\n');
+    playUiTone(620);
+    networkFeedback = diagnostics
+      ? 'Saved locally. Reconnect or rejoin the room to use updated ICE/relay endpoints.'
+      : 'Network settings saved locally.';
+    onNetworkSettingsChanged?.();
+  }
+
+  function resetNetworkForm() {
+    const defaults = resetNetworkSettings();
+    preferRelay = defaults.preferRelay;
+    customRelaysText = '';
+    turnUrl = '';
+    turnUsername = '';
+    turnCredential = '';
+    playUiTone(520);
+    networkFeedback = 'Network settings reset to built-in defaults.';
+    onNetworkSettingsChanged?.();
   }
 </script>
 
@@ -54,7 +131,7 @@
     <header class="settings-head">
       <div>
         <p class="eyebrow">PREFERENCES</p>
-        <h3 id="settings-title">Settings & Themes</h3>
+        <h3 id="settings-title">Settings & Network</h3>
       </div>
       <button class="close-btn" aria-label="Close settings" onclick={onClose}>×</button>
     </header>
@@ -83,6 +160,14 @@
         onclick={() => (activeTab = 'controls')}
       >
         Controls
+      </button>
+      <button
+        role="tab"
+        aria-selected={activeTab === 'network'}
+        class:active={activeTab === 'network'}
+        onclick={() => (activeTab = 'network')}
+      >
+        Network & TURN
       </button>
     </div>
 
@@ -203,6 +288,108 @@
             </div>
           </div>
         </div>
+      {:else if activeTab === 'network'}
+        <div class="setting-group">
+          <div class="setting-row">
+            <div>
+              <strong>Live Connection</strong>
+              <small>
+                {#if demoMode}
+                  Solo Demo (local simulation · 0 ms)
+                {:else if diagnostics}
+                  Transport: {diagnostics.mode.toUpperCase()} · Ping: {rttMs !== null ? `${Math.round(rttMs)} ms` : 'Syncing…'} · Open relays: {diagnostics.openRelays}/{diagnostics.endpoints.length}
+                {:else}
+                  Not currently in a multiplayer room
+                {/if}
+              </small>
+            </div>
+            {#if diagnostics && !demoMode && onReconnect}
+              <button class="test-tone" onclick={onReconnect}>Reconnect</button>
+            {/if}
+          </div>
+
+          {#if diagnostics && diagnostics.endpoints.length > 0}
+            <div class="endpoint-list">
+              <div class="endpoint-head">
+                <span>Relay Endpoint</span>
+                <span>Protocol</span>
+                <span>State</span>
+                <span>RTT</span>
+              </div>
+              {#each diagnostics.endpoints as ep (ep.url)}
+                <div class="endpoint-row">
+                  <span class="ep-url" title={ep.url}>{ep.url.replace(/^wss:\/\//, '')}</span>
+                  <span>{ep.protocol.toUpperCase()}</span>
+                  <span class={`ep-state ${ep.state}`}>{ep.state.toUpperCase()}</span>
+                  <span class="ep-rtt">{ep.latencyMs !== null ? `${ep.latencyMs} ms` : '—'}</span>
+                </div>
+              {/each}
+            </div>
+          {/if}
+
+          <div class="setting-row">
+            <div>
+              <strong>Prefer Encrypted Relay Fallback</strong>
+              <small>Skip direct WebRTC P2P when UDP traffic is blocked by Wi-Fi firewalls</small>
+            </div>
+            <button
+              class="toggle-btn"
+              class:on={preferRelay}
+              onclick={() => (preferRelay = !preferRelay)}
+            >
+              {preferRelay ? 'ON' : 'AUTO'}
+            </button>
+          </div>
+
+          <div class="net-card">
+            <label class="net-label" for="custom-relays-input">
+              <strong>Custom Relay URLs (optional)</strong>
+              <small>One wss:// Nostr relay or MQTT WebSocket broker per line, stored in your browser only.</small>
+            </label>
+            <textarea
+              id="custom-relays-input"
+              rows="3"
+              placeholder="wss://broker.emqx.io:8084/mqtt"
+              bind:value={customRelaysText}
+            ></textarea>
+          </div>
+
+          <div class="net-card">
+            <div class="net-label">
+              <strong>Custom TURN / STUN Server (optional)</strong>
+              <small>For strict NATs, enter your own TCP/TLS port-443 TURN server (never uploaded or shared).</small>
+            </div>
+            <div class="turn-grid">
+              <input
+                type="text"
+                placeholder="turn:global.relay.metered.ca:443?transport=tcp"
+                aria-label="Custom TURN or STUN URL"
+                bind:value={turnUrl}
+              />
+              <input
+                type="text"
+                placeholder="TURN username"
+                aria-label="TURN username"
+                bind:value={turnUsername}
+              />
+              <input
+                type="password"
+                placeholder="TURN credential"
+                aria-label="TURN credential"
+                bind:value={turnCredential}
+              />
+            </div>
+          </div>
+
+          {#if networkFeedback}
+            <p class="net-feedback">{networkFeedback}</p>
+          {/if}
+
+          <div class="net-actions">
+            <button class="test-tone" onclick={resetNetworkForm}>Reset Defaults</button>
+            <button class="toggle-btn on" onclick={saveNetworkForm}>Save & Apply</button>
+          </div>
+        </div>
       {:else}
         <div class="controls-list">
           <div class="control-item">
@@ -255,7 +442,7 @@
     padding: 18px;
   }
   .settings-modal {
-    width: min(100%, 620px);
+    width: min(100%, 640px);
     max-height: 88vh;
     display: flex;
     flex-direction: column;
@@ -294,6 +481,7 @@
     padding: 10px 22px;
     border-bottom: 1px solid var(--line);
     background: var(--surface);
+    overflow-x: auto;
   }
   .settings-tabs button {
     min-height: 36px;
@@ -305,6 +493,8 @@
     font-family: var(--mono);
     font-size: 11px;
     font-weight: 500;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .settings-tabs button.active {
     background: var(--acid);
@@ -384,7 +574,8 @@
     gap: 12px;
   }
   .setting-row,
-  .setting-slider-row {
+  .setting-slider-row,
+  .net-card {
     padding: 12px 14px;
     border: 1px solid var(--line);
     border-radius: 10px;
@@ -396,18 +587,100 @@
     justify-content: space-between;
     gap: 14px;
   }
-  .setting-row strong {
+  .setting-row strong,
+  .net-label strong {
     display: block;
     font-size: 13px;
     color: var(--text-strong);
   }
-  .setting-row small {
+  .setting-row small,
+  .net-label small {
     font-size: 12px;
     color: var(--muted);
+  }
+  .net-card {
+    display: grid;
+    gap: 8px;
+  }
+  .net-card textarea,
+  .net-card input {
+    width: 100%;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--input-bg);
+    color: var(--text-strong);
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+  .turn-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  @media (min-width: 560px) {
+    .turn-grid {
+      grid-template-columns: 1.5fr 1fr 1fr;
+    }
+  }
+  .endpoint-list {
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+    padding: 10px 12px;
+    display: grid;
+    gap: 6px;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+  }
+  .endpoint-head,
+  .endpoint-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1.8fr) 64px 86px 60px;
+    gap: 8px;
+    align-items: center;
+  }
+  .endpoint-head {
+    color: var(--muted);
+    font-size: 10px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--line);
+  }
+  .ep-url {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text);
+  }
+  .ep-state.open {
+    color: var(--mint);
+  }
+  .ep-state.connecting {
+    color: var(--acid);
+  }
+  .ep-state.cooldown,
+  .ep-state.closed {
+    color: var(--coral);
+  }
+  .ep-rtt {
+    text-align: right;
+    color: var(--text-strong);
+  }
+  .net-feedback {
+    margin: 0;
+    font-size: 12px;
+    color: var(--acid);
+  }
+  .net-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
   }
   .toggle-btn {
     min-width: 88px;
     min-height: 36px;
+    padding: 6px 12px;
     border: 1px solid var(--line);
     border-radius: 8px;
     background: var(--surface-alt);
@@ -415,6 +688,7 @@
     font-family: var(--mono);
     font-size: 10px;
     font-weight: 600;
+    white-space: nowrap;
   }
   .toggle-btn.on {
     border-color: var(--acid);
@@ -452,6 +726,7 @@
     color: var(--text);
     font-family: var(--mono);
     font-size: 11px;
+    white-space: nowrap;
   }
   .segmented {
     display: flex;

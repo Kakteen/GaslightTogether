@@ -26,7 +26,7 @@ import type { ChatChannel, GameSettings, GameState } from '../game/types';
 import type { LobbyPlayer, ServerMessage, ClientMessage, VisiblePlayer } from './protocol';
 import { isClientMessage } from './protocol';
 
-const TICK_MS = 40;
+const TICK_MS = 33;
 const VISION_SABOTAGE_SCALE = 0.38;
 const SABOTAGE_COOLDOWN_MS = 25_000;
 
@@ -182,7 +182,7 @@ export class GameHost {
     if (!isClientMessage(value)) return;
     const message = value as ClientMessage;
     if (message.type === 'ping') {
-      this.send({ type: 'pong', sentAt: now }, peerId);
+      this.send({ type: 'pong', sentAt: message.sentAt }, peerId);
       return;
     }
     if (message.type === 'hello') return;
@@ -549,6 +549,7 @@ export class GameHost {
         visionScale: state.sabotageActive && me.role === 'crew' && me.alive ? VISION_SABOTAGE_SCALE : 1,
         speed: state.settings.speed,
         input: { x: selfInput?.dx ?? 0, y: selfInput?.dy ?? 0 },
+        ackSeq: selfInput?.seq ?? 0,
         roomName: currentRoom,
         tasksDone: state.completedTasks.length,
         tasksTotal: state.tasksTotal,

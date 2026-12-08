@@ -1,9 +1,22 @@
 import { joinRoom, type JsonValue, type Room } from 'trystero';
-import { APP_ID, RELAY_FALLBACK_URLS, TRYSTERO_CONFIG } from './config';
-import { createRelayFallback } from './relayFallback';
+import {
+  buildEffectiveRelayUrls,
+  getEffectiveTrysteroConfig,
+  APP_ID,
+} from './config';
+import { loadNetworkSettings } from './networkSettings';
+import { createRelayFallback, type RelayEndpointStatus } from './relayFallback';
 
 export type PeerData = { type: string } & Record<string, JsonValue>;
-export type TransportMode = 'connecting' | 'p2p' | 'relay' | 'offline';
+export type TransportMode = 'connecting' | 'p2p' | 'nostr' | 'mqtt' | 'relay' | 'offline';
+
+export interface LobbyDiagnostics {
+  mode: TransportMode;
+  openRelays: number;
+  webrtcPeers: number;
+  fallbackPeers: number;
+  endpoints: RelayEndpointStatus[];
+}
 
 export type LobbyConnection = {
   room: Room;
@@ -15,13 +28,14 @@ export type LobbyConnection = {
   onError: (callback: (message: string) => void) => void;
   onTransportChange?: (callback: (mode: TransportMode, openRelays: number) => void) => void;
   getTransportMode: () => TransportMode;
+  getDiagnostics: () => LobbyDiagnostics;
   getPeerIds: () => string[];
   reconnect: () => void;
   leave: () => Promise<void>;
 };
 
 const FALLBACK_PEER_TTL_MS = 18_000;
-const FALLBACK_PING_INTERVAL_MS = 4_000;
+const FALLBACK_PING_INTERVAL_MS = 3_000;
 const RELAY_CONNECT_GRACE_MS = 6_000;
 
 export function createRoomCode(): string {
@@ -34,7 +48,9 @@ export function createRoomCode(): string {
 
 export async function connectLobby(code: string): Promise<LobbyConnection> {
   const normalizedCode = code.trim().toUpperCase();
-  const room = joinRoom(TRYSTERO_CONFIG, normalizedCode);
+  const netSettings = loadNetworkSettings();
+  const { fallbackRelays } = buildEffectiveRelayUrls(netSettings);
+  const room = joinRoom(getEffectiveTrysteroConfig(), normalizedCode);
   const action = room.makeAction<PeerData>('protocol');
 
   let messageCallback: ((message: PeerData, peerId: string) => void) | undefined;
@@ -62,9 +78,31 @@ export async function connectLobby(code: string): Promise<LobbyConnection> {
   const self = await room.getSelf();
   const selfId = self.peerId;
 
+  const emitError = (detail: string) => {
+    if (errorCallback) errorCallback(detail);
+    else queuedErrors.push(detail);
+  };
+
+  const deliverMessage = (message: PeerData, peerId: string) => {
+    if (closed) return;
+    if (messageCallback) messageCallback(message, peerId);
+    else queuedMessages.push([message, peerId]);
+  };
+
+  let fallback: Awaited<ReturnType<typeof createRelayFallback>> | null = null;
+
   const computeTransportMode = (): TransportMode => {
+    if (!netSettings.preferRelay && webrtcPeers.size > 0) return 'p2p';
+    if (openRelays > 0 && (fallbackPeers.size > 0 || netSettings.preferRelay)) {
+      const endpoints = fallback?.getDiagnostics().filter((e) => e.state === 'open') ?? [];
+      const hasNostr = endpoints.some((e) => e.protocol === 'nostr');
+      const hasMqtt = endpoints.some((e) => e.protocol === 'mqtt');
+      if (hasNostr && hasMqtt) return 'relay';
+      if (hasMqtt) return 'mqtt';
+      if (hasNostr) return 'nostr';
+      return 'relay';
+    }
     if (webrtcPeers.size > 0) return 'p2p';
-    if (fallbackPeers.size > 0 && openRelays > 0) return 'relay';
     if (openRelays === 0 && !sawAnyRelayOpen && Date.now() - startedAt > RELAY_CONNECT_GRACE_MS) {
       return 'offline';
     }
@@ -73,11 +111,6 @@ export async function connectLobby(code: string): Promise<LobbyConnection> {
 
   const emitTransport = () => {
     transportCallback?.(computeTransportMode(), openRelays);
-  };
-
-  const emitError = (detail: string) => {
-    if (errorCallback) errorCallback(detail);
-    else queuedErrors.push(detail);
   };
 
   const notifyJoin = (peerId: string) => {
@@ -96,17 +129,11 @@ export async function connectLobby(code: string): Promise<LobbyConnection> {
     emitTransport();
   };
 
-  const deliverMessage = (message: PeerData, peerId: string) => {
-    if (closed) return;
-    if (messageCallback) messageCallback(message, peerId);
-    else queuedMessages.push([message, peerId]);
-  };
-
-  const fallback = await createRelayFallback({
+  fallback = await createRelayFallback({
     appId: APP_ID,
     roomCode: normalizedCode,
     selfPeerId: selfId,
-    relayUrls: RELAY_FALLBACK_URLS,
+    relayUrls: fallbackRelays,
     onPeerSeen: (peerId) => {
       if (closed) return;
       fallbackPeers.set(peerId, Date.now());
@@ -167,7 +194,6 @@ export async function connectLobby(code: string): Promise<LobbyConnection> {
   room.onError((error) => {
     if (closed) return;
     if (error.code === 'peer-connect-failed' && (openRelays > 0 || fallbackPeers.size > 0)) {
-      // Direct WebRTC ICE failed (common on open Wi-Fi), keep encrypted relay fallback active quietly.
       emitTransport();
       return;
     }
@@ -193,7 +219,7 @@ export async function connectLobby(code: string): Promise<LobbyConnection> {
     ) {
       reportedOffline = true;
       emitTransport();
-      emitError('Unable to reach WebSocket relays — this Wi-Fi network may block connections.');
+      emitError('Unable to reach WebSocket relays — check Settings → Network or custom TURN.');
     }
   }, 5_000);
 
@@ -204,28 +230,28 @@ export async function connectLobby(code: string): Promise<LobbyConnection> {
       if (closed) return;
 
       if (target) {
-        if (webrtcPeers.has(target)) {
+        if (!netSettings.preferRelay && webrtcPeers.has(target)) {
           void action.send(message, { target }).catch(() => {
-            if (!closed) fallback.send(message, target);
+            if (!closed) fallback?.send(message, target);
           });
           return;
         }
-        fallback.send(message, target);
+        fallback?.send(message, target);
         return;
       }
 
-      if (webrtcPeers.size > 0) {
+      if (!netSettings.preferRelay && webrtcPeers.size > 0) {
         void action.send(message).catch(() => {});
       }
 
       if (message.type === 'ping') {
         const now = Date.now();
         if (
-          (fallbackPeers.size > 0 || webrtcPeers.size === 0) &&
+          (fallbackPeers.size > 0 || webrtcPeers.size === 0 || netSettings.preferRelay) &&
           now - lastFallbackPingAt >= FALLBACK_PING_INTERVAL_MS
         ) {
           lastFallbackPingAt = now;
-          fallback.send(message);
+          fallback?.send(message);
         }
         return;
       }
@@ -236,16 +262,21 @@ export async function connectLobby(code: string): Promise<LobbyConnection> {
         message.type === 'host-left' ||
         message.type === 'host-migrated';
 
-      if (discoveryBroadcast && (webrtcPeers.size === 0 || fallbackPeers.size > 0 || message.type === 'hello' || message.type === 'lobby')) {
-        fallback.send(message);
+      if (
+        discoveryBroadcast &&
+        (netSettings.preferRelay ||
+          webrtcPeers.size === 0 ||
+          fallbackPeers.size > 0 ||
+          message.type === 'hello' ||
+          message.type === 'lobby')
+      ) {
+        fallback?.send(message);
         return;
       }
 
-      // Send targeted fallback copies only to peers without an open WebRTC DataChannel,
-      // preventing duplicate chat/control deliveries to peers already connected over P2P.
       for (const peerId of fallbackPeers.keys()) {
-        if (!webrtcPeers.has(peerId)) {
-          fallback.send(message, peerId);
+        if (netSettings.preferRelay || !webrtcPeers.has(peerId)) {
+          fallback?.send(message, peerId);
         }
       }
     },
@@ -298,15 +329,22 @@ export async function connectLobby(code: string): Promise<LobbyConnection> {
       callback(computeTransportMode(), openRelays);
     },
     getTransportMode: () => computeTransportMode(),
+    getDiagnostics: () => ({
+      mode: computeTransportMode(),
+      openRelays,
+      webrtcPeers: webrtcPeers.size,
+      fallbackPeers: fallbackPeers.size,
+      endpoints: fallback?.getDiagnostics() ?? [],
+    }),
     getPeerIds: () => Array.from(knownPeers),
     reconnect: () => {
-      fallback.reconnect();
+      fallback?.reconnect();
     },
     leave: async () => {
       if (closed) return;
       closed = true;
       globalThis.clearInterval(reaperTimer);
-      fallback.close();
+      fallback?.close();
       await room.leave();
     },
   };

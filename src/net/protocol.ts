@@ -68,6 +68,7 @@ export type ServerMessage =
       visionScale: number;
       speed: number;
       input: Vec2;
+      ackSeq?: number;
       roomName: string;
       tasksDone: number;
       tasksTotal: number;

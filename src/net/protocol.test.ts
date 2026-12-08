@@ -481,4 +481,158 @@ describe('encrypted Nostr relay fallback', () => {
     expect(shouldBypassFallbackThrottle({ type: 'input', dx: 1, dy: 0, seq: 2 })).toBe(false);
     expect(shouldBypassFallbackThrottle({ type: 'snapshot', phase: 'playing' })).toBe(false);
   });
+
+  it('ranks lowest-RTT slots for realtime traffic and spans Nostr + MQTT for control messages', async () => {
+    const { selectTopRelaySlots } = await import('./relayFallback');
+    const slots = [
+      { url: 'wss://slow-nostr', protocol: 'nostr' as const, latencyMs: 650 },
+      { url: 'wss://fast-mqtt', protocol: 'mqtt' as const, latencyMs: 38 },
+      { url: 'wss://fast-nostr', protocol: 'nostr' as const, latencyMs: 92 },
+      { url: 'wss://med-mqtt', protocol: 'mqtt' as const, latencyMs: 140 },
+    ];
+    expect(selectTopRelaySlots(slots, true).map((s) => s.url)).toEqual([
+      'wss://fast-mqtt',
+      'wss://fast-nostr',
+    ]);
+    expect(selectTopRelaySlots(slots, false).map((s) => s.url)).toEqual([
+      'wss://fast-nostr',
+      'wss://fast-mqtt',
+      'wss://med-mqtt',
+    ]);
+  });
 });
+
+describe('MQTT binary codec, network settings, and RTT ping echo', () => {
+  it('encodes and decodes MQTT 3.1.1 CONNECT, SUBSCRIBE, PUBLISH, and PINGRESP frames including split chunks', async () => {
+    const {
+      decodeMqttPackets,
+      encodeMqttConnect,
+      encodeMqttPingReq,
+      encodeMqttPublish,
+      encodeMqttSubscribe,
+    } = await import('./mqttCodec');
+
+    const conn = encodeMqttConnect('gt-peer-123');
+    expect(conn[0]).toBe(0x10);
+    const sub = encodeMqttSubscribe(7, 'gaslighttogether/v1/abc');
+    expect(sub[0]).toBe(0x82);
+    expect(encodeMqttPingReq()).toEqual(new Uint8Array([0xc0, 0x00]));
+
+    const pub = encodeMqttPublish('gaslighttogether/v1/abc', 'r1:cipherpayload');
+    const connack = new Uint8Array([0x20, 0x02, 0x00, 0x00]);
+    const pingresp = new Uint8Array([0xd0, 0x00]);
+    const combined = new Uint8Array(connack.length + pub.length + pingresp.length);
+    combined.set(connack, 0);
+    combined.set(pub, connack.length);
+    combined.set(pingresp, connack.length + pub.length);
+
+    // Split right in the middle of the PUBLISH packet to verify partial chunk buffering
+    const part1 = combined.subarray(0, 12);
+    const part2 = combined.subarray(12);
+    const first = decodeMqttPackets(part1);
+    expect(first.packets).toEqual([{ type: 'connack', sessionPresent: false, returnCode: 0 }]);
+
+    const merged = new Uint8Array(first.rest.length + part2.length);
+    merged.set(first.rest, 0);
+    merged.set(part2, first.rest.length);
+    const second = decodeMqttPackets(merged);
+    expect(second.rest.length).toBe(0);
+    expect(second.packets[0]).toMatchObject({
+      type: 'publish',
+      topic: 'gaslighttogether/v1/abc',
+    });
+    if (second.packets[0]?.type === 'publish') {
+      expect(new TextDecoder().decode(second.packets[0].payload)).toBe('r1:cipherpayload');
+    }
+    expect(second.packets[1]).toEqual({ type: 'pingresp' });
+  });
+
+  it('persists custom relays and custom TURN servers locally and builds effective ICE config', async () => {
+    const {
+      isMqttRelayUrl,
+      isValidIceUrl,
+      isValidRelayUrl,
+      loadNetworkSettings,
+      resetNetworkSettings,
+      saveNetworkSettings,
+    } = await import('./networkSettings');
+    const { buildEffectiveIceServers, buildEffectiveRelayUrls } = await import('./config');
+
+    const backing = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => backing.get(key) ?? null,
+      setItem: (key: string, value: string) => backing.set(key, value),
+      removeItem: (key: string) => {
+        backing.delete(key);
+      },
+    };
+
+    expect(isValidRelayUrl('wss://broker.emqx.io:8084/mqtt')).toBe(true);
+    expect(isValidRelayUrl('http://insecure.local')).toBe(false);
+    expect(isMqttRelayUrl('wss://broker.emqx.io:8084/mqtt')).toBe(true);
+    expect(isMqttRelayUrl('wss://nos.lol')).toBe(false);
+    expect(isValidIceUrl('turn:global.relay.metered.ca:443?transport=tcp')).toBe(true);
+    expect(isValidIceUrl('https://bad-scheme')).toBe(false);
+
+    const saved = saveNetworkSettings(
+      {
+        customRelays: ['wss://custom.relay.example', 'invalid-url', 'wss://custom.mqtt.example/mqtt'],
+        customTurn: {
+          urls: 'turn:turn.example.org:443?transport=tcp',
+          username: 'pilot',
+          credential: 'secret-token',
+        },
+        preferRelay: true,
+      },
+      storage,
+    );
+    expect(saved.customRelays).toEqual([
+      'wss://custom.relay.example',
+      'wss://custom.mqtt.example/mqtt',
+    ]);
+    expect(loadNetworkSettings(storage).preferRelay).toBe(true);
+
+    const ice = buildEffectiveIceServers(saved);
+    expect(ice[0]).toEqual({
+      urls: 'turn:turn.example.org:443?transport=tcp',
+      username: 'pilot',
+      credential: 'secret-token',
+    });
+
+    const relays = buildEffectiveRelayUrls(saved);
+    expect(relays.signalingRelays[0]).toBe('wss://custom.relay.example');
+    expect(relays.fallbackRelays[0]).toBe('wss://custom.relay.example');
+    expect(relays.fallbackRelays).toContain('wss://custom.mqtt.example/mqtt');
+
+    const cleared = resetNetworkSettings(storage);
+    expect(cleared).toEqual({ customRelays: [], customTurn: null, preferRelay: false });
+  });
+
+  it('echoes the client sentAt timestamp on pong and reports ackSeq in GameHost snapshots', () => {
+    const roster: LobbyPlayer[] = [
+      { id: 'p1', name: 'Alpha', color: '#f06b55', ready: true, host: true },
+      { id: 'p2', name: 'Beta', color: '#4cc9a5', ready: true, host: false },
+      { id: 'p3', name: 'Gamma', color: '#55b9e8', ready: true, host: false },
+      { id: 'p4', name: 'Delta', color: '#f3bd55', ready: true, host: false },
+    ];
+    const sent: Array<{ target?: string; message: import('./protocol').ServerMessage }> = [];
+    const host = new GameHost(
+      'p1',
+      () => roster,
+      (message, target) => sent.push({ target, message }),
+      () => DEFAULT_SETTINGS,
+    );
+    host.start(1000);
+    host.receive('p2', { type: 'ping', sentAt: 123_456 }, 999_999);
+    const pongMsg = sent.find((entry) => entry.target === 'p2' && entry.message.type === 'pong');
+    expect(pongMsg?.message).toEqual({ type: 'pong', sentAt: 123_456 });
+
+    sent.length = 0;
+    host.receive('p2', { type: 'input', dx: 1, dy: 0, seq: 42 }, 1050);
+    host.tick(1100);
+    host.stop();
+    const snap = sent.find((entry) => entry.target === 'p2' && entry.message.type === 'snapshot');
+    expect(snap?.message.type === 'snapshot' ? snap.message.ackSeq : undefined).toBe(42);
+  });
+});
+

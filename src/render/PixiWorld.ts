@@ -30,6 +30,7 @@ export interface WorldSnapshot {
   speed: number;
   input: Vec2;
   localInput?: Vec2;
+  ackSeq?: number;
   phase: string;
   assignedTasks: string[];
   completedTasks: string[];
@@ -112,7 +113,11 @@ export class PixiWorld {
   private animTime = 0;
   private activeThemeId = 'aegis-orbital';
   private wallCorners: Vec2[] = [];
-  private localTrail: Vec2[] = [];
+  private visionObstacles: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+  private readonly obsById = new Map((STATION_MAP.obstacles ?? []).map((o) => [o.id, o]));
+  private localTrail: Array<{ at: number; x: number; y: number }> = [];
+  private lastLocalMoveAt = 0;
+  private lastServerMoveAt = 0;
   private lastMachineDrawAt = -1;
   private lastOverlayDrawAt = -1;
   private lastOverlayKey = '';
@@ -219,6 +224,16 @@ export class PixiWorld {
 
   update(snapshot: WorldSnapshot): void {
     const prevTheme = this.activeThemeId;
+    const prevSelf = this.snapshot.players.find((player) => player.id === this.snapshot.selfId);
+    const nextSelf = snapshot.players.find((player) => player.id === snapshot.selfId);
+    if (
+      nextSelf &&
+      (!prevSelf ||
+        Math.abs(nextSelf.x - prevSelf.x) > 0.25 ||
+        Math.abs(nextSelf.y - prevSelf.y) > 0.25)
+    ) {
+      this.lastServerMoveAt = performance.now();
+    }
     this.snapshot = snapshot;
     const nextThemeId = snapshot.theme?.id ?? 'aegis-orbital';
     if (this.mounted && nextThemeId !== prevTheme) {
@@ -256,6 +271,14 @@ export class PixiWorld {
     this.propsLayer.clear();
     this.labelsLayer.removeChildren().forEach((child) => child.destroy());
     this.wallCorners = this.computeWallCorners(tile);
+    this.visionObstacles = (STATION_MAP.obstacles ?? [])
+      .filter((obs) => obs.blocksVision && obs.shape === 'rect')
+      .map((obs) => ({
+        x1: obs.x * tile,
+        y1: obs.y * tile,
+        x2: (obs.x + (obs.w ?? 0)) * tile,
+        y2: (obs.y + (obs.h ?? 0)) * tile,
+      }));
     this.lastMachineDrawAt = -1;
     this.lastOverlayDrawAt = -1;
     this.lastOverlayKey = '';
@@ -961,7 +984,7 @@ export class PixiWorld {
     const t = reduced ? 0 : this.animTime * 0.001;
     const pulse = reduced ? 0.75 : 0.65 + 0.35 * Math.sin(t * 4);
     const spin = reduced ? 0.4 : t * 2.8;
-    const obsById = new Map((STATION_MAP.obstacles ?? []).map((o) => [o.id, o]));
+    const obsById = this.obsById;
 
     // 1. External Thruster Plasma Exhausts
     for (let i = 0; i < (STATION_MAP.thrusters?.length ?? 0); i += 1) {
@@ -1448,18 +1471,17 @@ export class PixiWorld {
     }
 
     let distPx = Math.min(radius, distTiles * tile + 2);
-    for (const obs of STATION_MAP.obstacles ?? []) {
-      if (!obs.blocksVision || obs.shape !== 'rect') continue;
+    for (const obs of this.visionObstacles) {
       const hit = rayRectIntersectionDist(
         origin.x,
         origin.y,
         cos,
         sin,
         distPx,
-        obs.x * tile,
-        obs.y * tile,
-        (obs.x + (obs.w ?? 0)) * tile,
-        (obs.y + (obs.h ?? 0)) * tile,
+        obs.x1,
+        obs.y1,
+        obs.x2,
+        obs.y2,
       );
       if (hit !== null && hit + 2 < distPx) {
         distPx = hit + 2;
@@ -1673,6 +1695,7 @@ export class PixiWorld {
           this.localTrail = [];
         } else {
           if (dirMag > 0) {
+            this.lastLocalMoveAt = now;
             const stepX = ((desiredDir.x / dirMag) * this.snapshot.speed * deltaMs) / 1000;
             const stepY = ((desiredDir.y / dirMag) * this.snapshot.speed * deltaMs) / 1000;
             if (!player.alive) {
@@ -1700,8 +1723,11 @@ export class PixiWorld {
             }
           }
 
-          this.localTrail.push({ x: node.lastPos.x, y: node.lastPos.y });
-          if (this.localTrail.length > 55) this.localTrail.shift();
+          this.localTrail.push({ at: now, x: node.lastPos.x, y: node.lastPos.y });
+          const trailCutoff = now - 1_600;
+          while (this.localTrail.length > 1 && this.localTrail[0]!.at < trailCutoff) {
+            this.localTrail.shift();
+          }
 
           let minTrailDist = Math.hypot(player.x - node.lastPos.x, player.y - node.lastPos.y);
           for (const pt of this.localTrail) {
@@ -1710,14 +1736,17 @@ export class PixiWorld {
           }
 
           const serverStopped =
-            dirMag === 0 && Math.hypot(this.snapshot.input.x, this.snapshot.input.y) < 0.01;
+            dirMag === 0 &&
+            Math.hypot(this.snapshot.input.x, this.snapshot.input.y) < 0.01 &&
+            now - this.lastLocalMoveAt > 420 &&
+            now - this.lastServerMoveAt > 180;
 
-          if (minTrailDist > 96) {
+          if (minTrailDist > 128) {
             node.lastPos.x = player.x;
             node.lastPos.y = player.y;
-            this.localTrail = [{ x: player.x, y: player.y }];
-          } else if (minTrailDist > 18) {
-            const reconcile = 1 - Math.exp(-deltaMs / 90);
+            this.localTrail = [{ at: now, x: player.x, y: player.y }];
+          } else if (minTrailDist > 36) {
+            const reconcile = 1 - Math.exp(-deltaMs / 170);
             const nextX = node.lastPos.x + (player.x - node.lastPos.x) * reconcile;
             const nextY = node.lastPos.y + (player.y - node.lastPos.y) * reconcile;
             if (!player.alive || isWalkable(STATION_MAP, nextX, nextY)) {
@@ -1728,15 +1757,18 @@ export class PixiWorld {
               node.lastPos.y = player.y;
             }
           } else if (serverStopped) {
-            const settle = 1 - Math.exp(-deltaMs / 85);
-            const nextX = node.lastPos.x + (player.x - node.lastPos.x) * settle;
-            const nextY = node.lastPos.y + (player.y - node.lastPos.y) * settle;
-            if (!player.alive || isWalkable(STATION_MAP, nextX, nextY)) {
-              node.lastPos.x = nextX;
-              node.lastPos.y = nextY;
-            } else {
-              node.lastPos.x = player.x;
-              node.lastPos.y = player.y;
+            const distToServer = Math.hypot(player.x - node.lastPos.x, player.y - node.lastPos.y);
+            if (distToServer > 4) {
+              const settle = 1 - Math.exp(-deltaMs / 110);
+              const nextX = node.lastPos.x + (player.x - node.lastPos.x) * settle;
+              const nextY = node.lastPos.y + (player.y - node.lastPos.y) * settle;
+              if (!player.alive || isWalkable(STATION_MAP, nextX, nextY)) {
+                node.lastPos.x = nextX;
+                node.lastPos.y = nextY;
+              } else {
+                node.lastPos.x = player.x;
+                node.lastPos.y = player.y;
+              }
             }
           }
         }
@@ -1757,15 +1789,15 @@ export class PixiWorld {
           Math.abs(player.x - track.lastSnapX) > 0.05 ||
           Math.abs(player.y - track.lastSnapY) > 0.05
         ) {
-          const dtSec = Math.max(0.025, Math.min(0.2, (now - track.at) / 1000));
+          const dtSec = Math.max(0.02, Math.min(0.35, (now - track.at) / 1000));
           const jump = Math.hypot(player.x - track.lastSnapX, player.y - track.lastSnapY);
-          if (jump > 96) {
+          if (jump > 110) {
             node.lastPos.x = player.x;
             node.lastPos.y = player.y;
             track.vx = 0;
             track.vy = 0;
           } else {
-            const maxV = this.snapshot.speed * 1.1;
+            const maxV = this.snapshot.speed * 1.15;
             let rawVx = (player.x - track.lastSnapX) / dtSec;
             let rawVy = (player.y - track.lastSnapY) / dtSec;
             const vMag = Math.hypot(rawVx, rawVy);
@@ -1773,29 +1805,29 @@ export class PixiWorld {
               rawVx = (rawVx / vMag) * maxV;
               rawVy = (rawVy / vMag) * maxV;
             }
-            track.vx = track.vx * 0.45 + rawVx * 0.55;
-            track.vy = track.vy * 0.45 + rawVy * 0.55;
+            track.vx = track.vx * 0.35 + rawVx * 0.65;
+            track.vy = track.vy * 0.35 + rawVy * 0.65;
           }
           track.lastSnapX = player.x;
           track.lastSnapY = player.y;
           track.targetX = player.x;
           track.targetY = player.y;
           track.at = now;
-        } else if (now - track.at > 95) {
-          track.vx *= 0.5;
-          track.vy *= 0.5;
+        } else if (now - track.at > 220) {
+          track.vx *= 0.65;
+          track.vy *= 0.65;
           if (Math.hypot(track.vx, track.vy) < 4) {
             track.vx = 0;
             track.vy = 0;
           }
         }
 
-        const sinceSnapshotSec = Math.min(0.045, Math.max(0, (now - track.at) / 1000));
+        const sinceSnapshotSec = Math.min(0.085, Math.max(0, (now - track.at) / 1000));
         const aimX = track.targetX + track.vx * sinceSnapshotSec;
         const aimY = track.targetY + track.vy * sinceSnapshotSec;
         const stepDx = (track.vx * deltaMs) / 1000;
         const stepDy = (track.vy * deltaMs) / 1000;
-        const blend = 1 - Math.exp(-deltaMs / 60);
+        const blend = 1 - Math.exp(-deltaMs / 55);
         const candX = node.lastPos.x + stepDx + (aimX - (node.lastPos.x + stepDx)) * blend;
         const candY = node.lastPos.y + stepDy + (aimY - (node.lastPos.y + stepDy)) * blend;
         if (!player.alive || isWalkable(STATION_MAP, candX, candY)) {

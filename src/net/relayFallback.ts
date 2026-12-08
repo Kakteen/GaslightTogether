@@ -1,5 +1,14 @@
 import { schnorr } from '@noble/secp256k1';
 import type { JsonValue } from 'trystero';
+import {
+  decodeMqttPackets,
+  encodeMqttConnect,
+  encodeMqttDisconnect,
+  encodeMqttPingReq,
+  encodeMqttPublish,
+  encodeMqttSubscribe,
+} from './mqttCodec';
+import { isMqttRelayUrl } from './networkSettings';
 
 export type FallbackPeerData = { type: string } & Record<string, JsonValue>;
 
@@ -17,6 +26,13 @@ export interface EcdhIdentity {
   privateKey: CryptoKey;
 }
 
+export interface RelayEndpointStatus {
+  url: string;
+  protocol: 'nostr' | 'mqtt';
+  state: 'open' | 'connecting' | 'cooldown' | 'closed';
+  latencyMs: number | null;
+}
+
 export interface RelayFallbackOptions {
   appId: string;
   roomCode: string;
@@ -30,18 +46,20 @@ export interface RelayFallbackOptions {
 export interface RelayFallbackClient {
   send: (message: FallbackPeerData, target?: string) => void;
   getOpenRelayCount: () => number;
+  getDiagnostics: () => RelayEndpointStatus[];
   hasPairwiseKey: (peerId: string) => boolean;
   reconnect: () => void;
   close: () => void;
 }
 
-const SNAPSHOT_THROTTLE_MS = 150;
-const INPUT_THROTTLE_MS = 100;
+const SNAPSHOT_THROTTLE_MS = 65;
+const INPUT_THROTTLE_MS = 45;
 const BEACON_COOLDOWN_MS = 1_500;
 const RELAY_RECONNECT_BASE_MS = 1_500;
 const RELAY_RECONNECT_MAX_MS = 15_000;
 const RELAY_RATE_LIMIT_COOLDOWN_MS = 5_000;
-const MAX_OUTBOUND_QUEUE = 24;
+const MQTT_KEEPALIVE_MS = 18_000;
+const MAX_OUTBOUND_QUEUE = 16;
 const SUBSCRIBE_CLOCK_SKEW_SEC = 600;
 
 const textEncoder = new TextEncoder();
@@ -306,6 +324,28 @@ export function shouldBypassFallbackThrottle(message: FallbackPeerData): boolean
   return message.type !== 'snapshot';
 }
 
+export function selectTopRelaySlots<
+  T extends { protocol: 'nostr' | 'mqtt'; latencyMs: number | null },
+>(healthy: T[], highFrequency: boolean): T[] {
+  if (healthy.length === 0) return [];
+  const ranked = [...healthy].sort(
+    (a, b) => (a.latencyMs ?? 1_500) - (b.latencyMs ?? 1_500),
+  );
+  if (highFrequency) {
+    return ranked.slice(0, Math.min(2, ranked.length));
+  }
+  const picked: T[] = [];
+  const fastestNostr = ranked.find((slot) => slot.protocol === 'nostr');
+  const fastestMqtt = ranked.find((slot) => slot.protocol === 'mqtt');
+  if (fastestNostr) picked.push(fastestNostr);
+  if (fastestMqtt && !picked.includes(fastestMqtt)) picked.push(fastestMqtt);
+  for (const slot of ranked) {
+    if (picked.length >= 3) break;
+    if (!picked.includes(slot)) picked.push(slot);
+  }
+  return picked;
+}
+
 function snapshotTransitionSignature(message: FallbackPeerData): string {
   const meeting = message.meeting as Record<string, unknown> | null | undefined;
   const killEvent = message.killEvent as Record<string, unknown> | null | undefined;
@@ -328,6 +368,7 @@ export async function createRelayFallback(
     deriveRoomKey(appId, roomCode),
     generateEcdhIdentity(),
   ]);
+  const mqttTopic = `gaslighttogether/v1/${topic}`;
 
   const { secretKey, publicKey } = schnorr.keygen();
   const nostrPubkey = toHex(publicKey);
@@ -349,41 +390,63 @@ export async function createRelayFallback(
 
   interface RelaySlot {
     url: string;
+    protocol: 'nostr' | 'mqtt';
     ws: WebSocket | null;
     subId: string;
     retryMs: number;
     retryTimer: ReturnType<typeof setTimeout> | null;
+    keepaliveTimer: ReturnType<typeof setInterval> | null;
     cooldownUntil: number;
     isOpen: boolean;
+    connecting: boolean;
+    latencyMs: number | null;
+    pendingHandshakeAt: number;
+    pendingEventAt: number;
+    mqttRxBuf: Uint8Array;
+    mqttPacketId: number;
   }
 
   let closed = false;
   let lastBeaconAt = 0;
   let beaconTimer: ReturnType<typeof setTimeout> | null = null;
-  const outboundQueue: string[] = [];
+  const outboundQueue: Array<{ encoded: string; highFrequency: boolean }> = [];
 
   const snapshotTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const pendingSnapshots = new Map<string, FallbackPeerData>();
   const lastSnapshotAt = new Map<string, number>();
   const lastSnapshotSig = new Map<string, string>();
+  const latestSnapshotGen = new Map<string, number>();
 
   let inputTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingInput: { message: FallbackPeerData; target?: string } | null = null;
   let lastInputAt = 0;
+  let latestInputGen = 0;
 
   const slots: RelaySlot[] = relayUrls.map((url) => ({
     url,
+    protocol: isMqttRelayUrl(url) ? 'mqtt' : 'nostr',
     ws: null,
     subId: `gt-${randomId(6)}`,
     retryMs: RELAY_RECONNECT_BASE_MS,
     retryTimer: null,
+    keepaliveTimer: null,
     cooldownUntil: 0,
     isOpen: false,
+    connecting: false,
+    latencyMs: null,
+    pendingHandshakeAt: 0,
+    pendingEventAt: 0,
+    mqttRxBuf: new Uint8Array(0),
+    mqttPacketId: 1,
   }));
 
-  const getOpenSlots = () =>
+  const getHealthySlots = () =>
     slots.filter(
-      (slot) => slot.isOpen && slot.ws && slot.ws.readyState === WebSocket.OPEN && Date.now() >= slot.cooldownUntil,
+      (slot) =>
+        slot.isOpen &&
+        slot.ws &&
+        slot.ws.readyState === WebSocket.OPEN &&
+        Date.now() >= slot.cooldownUntil,
     );
 
   const notifyStatus = () => {
@@ -393,7 +456,13 @@ export async function createRelayFallback(
     onRelayStatus?.(openCount, slots.length);
   };
 
-  async function signAndSerialize(content: string): Promise<string> {
+  function updateSlotLatency(slot: RelaySlot, sampleMs: number) {
+    const clamped = Math.max(1, Math.min(10_000, Math.round(sampleMs)));
+    slot.latencyMs =
+      slot.latencyMs === null ? clamped : Math.round(slot.latencyMs * 0.65 + clamped * 0.35);
+  }
+
+  async function signAndSerializeNostr(content: string): Promise<string> {
     const createdAt = Math.floor(Date.now() / 1000);
     const payload = {
       kind,
@@ -422,40 +491,66 @@ export async function createRelayFallback(
     ]);
   }
 
-  function dispatchRawEvent(rawEventJson: string) {
-    if (closed) return;
-    const healthy = getOpenSlots();
+  async function dispatchEncoded(encoded: string, highFrequency: boolean, isStale?: () => boolean) {
+    if (closed || isStale?.()) return;
+    const healthy = getHealthySlots();
     if (healthy.length === 0) {
       if (outboundQueue.length >= MAX_OUTBOUND_QUEUE) outboundQueue.shift();
-      outboundQueue.push(rawEventJson);
+      outboundQueue.push({ encoded, highFrequency });
       return;
     }
-    const targets = healthy.slice(0, Math.min(3, healthy.length));
+
+    const targets = selectTopRelaySlots(healthy, highFrequency);
+    const needsNostr = targets.some((slot) => slot.protocol === 'nostr');
+    let nostrEventJson: string | null = null;
+    if (needsNostr) {
+      nostrEventJson = await signAndSerializeNostr(encoded);
+      if (closed || isStale?.()) return;
+    }
+    const needsMqtt = targets.some((slot) => slot.protocol === 'mqtt');
+    const mqttFrame = needsMqtt ? encodeMqttPublish(mqttTopic, encoded) : null;
+
     for (const slot of targets) {
+      if (!slot.ws || slot.ws.readyState !== WebSocket.OPEN) continue;
       try {
-        slot.ws?.send(rawEventJson);
+        if (slot.protocol === 'mqtt' && mqttFrame) {
+          slot.ws.send(mqttFrame);
+        } else if (slot.protocol === 'nostr' && nostrEventJson) {
+          if (slot.pendingEventAt === 0) slot.pendingEventAt = performance.now();
+          slot.ws.send(nostrEventJson);
+        }
       } catch {
-        // socket state handler will reconnect cleanly
+        // socket close/error handler will trigger reconnect
       }
     }
   }
 
-  function flushQueue(slot: RelaySlot) {
-    if (!slot.ws || slot.ws.readyState !== WebSocket.OPEN) return;
+  function flushQueue() {
+    if (outboundQueue.length === 0) return;
+    const healthy = getHealthySlots();
+    if (healthy.length === 0) return;
     while (outboundQueue.length > 0) {
       const next = outboundQueue.shift()!;
-      for (const targetSlot of getOpenSlots().slice(0, 3)) {
-        try {
-          targetSlot.ws?.send(next);
-        } catch {
-          // ignore transient send error
-        }
-      }
+      void dispatchEncoded(next.encoded, next.highFrequency);
     }
   }
 
-  async function publishEnvelope(payload: FallbackPeerData, target = '*') {
+  async function publishEnvelope(
+    payload: FallbackPeerData,
+    target = '*',
+    genSnapshot?: { kind: 'snapshot'; targetKey: string; gen: number } | { kind: 'input'; gen: number },
+  ) {
     if (closed) return;
+    const isStale = () => {
+      if (!genSnapshot) return false;
+      if (genSnapshot.kind === 'snapshot') {
+        return latestSnapshotGen.get(genSnapshot.targetKey) !== genSnapshot.gen;
+      }
+      return latestInputGen !== genSnapshot.gen;
+    };
+
+    if (isStale()) return;
+
     const envelope: FallbackEnvelope = {
       id: randomId(8),
       from: selfPeerId,
@@ -474,6 +569,7 @@ export async function createRelayFallback(
     let encoded: string | null = null;
     if (target !== '*' && sensitive) {
       const pairwise = await getPairwiseKey(target);
+      if (isStale()) return;
       if (pairwise) {
         encoded = await encodePairwiseEnvelope(pairwise, envelope);
       } else if (payload.type === 'role') {
@@ -482,17 +578,20 @@ export async function createRelayFallback(
       }
     } else if (target !== '*' && peerPubB64.has(target)) {
       const pairwise = await getPairwiseKey(target);
+      if (isStale()) return;
       if (pairwise) {
         encoded = await encodePairwiseEnvelope(pairwise, envelope);
       }
     }
 
+    if (isStale()) return;
     if (!encoded) {
       encoded = await encodeRoomEnvelope(roomKey, envelope);
     }
+    if (isStale()) return;
 
-    const rawEvent = await signAndSerialize(encoded);
-    dispatchRawEvent(rawEvent);
+    const highFrequency = payload.type === 'input' || payload.type === 'snapshot';
+    await dispatchEncoded(encoded, highFrequency, isStale);
   }
 
   function scheduleBeacon() {
@@ -512,6 +611,119 @@ export async function createRelayFallback(
     }, BEACON_COOLDOWN_MS - elapsed);
   }
 
+  async function handleDecodedString(encoded: string) {
+    const envelope = await decodeEnvelope(encoded, selfPeerId, roomKey, getPairwiseKey);
+    if (!envelope || closed) return;
+    if (!seenEnvelopeIds.add(envelope.id)) return;
+
+    if (envelope.ecdhPub && peerPubB64.get(envelope.from) !== envelope.ecdhPub) {
+      peerPubB64.set(envelope.from, envelope.ecdhPub);
+      pairwiseKeys.delete(envelope.from);
+    }
+
+    onPeerSeen?.(envelope.from);
+    if (envelope.payload.type === '__beacon') {
+      return;
+    }
+    onMessage(envelope.payload, envelope.from);
+  }
+
+  async function handleNostrMessage(slot: RelaySlot, rawData: string) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawData);
+    } catch {
+      return;
+    }
+    if (!Array.isArray(parsed)) return;
+
+    const msgType = parsed[0];
+    if (msgType === 'EOSE') {
+      if (slot.pendingHandshakeAt > 0) {
+        updateSlotLatency(slot, performance.now() - slot.pendingHandshakeAt);
+        slot.pendingHandshakeAt = 0;
+        notifyStatus();
+      }
+      return;
+    }
+    if (msgType === 'OK') {
+      if (slot.pendingEventAt > 0) {
+        updateSlotLatency(slot, performance.now() - slot.pendingEventAt);
+        slot.pendingEventAt = 0;
+      }
+      const ok = parsed[2];
+      const reason = typeof parsed[3] === 'string' ? parsed[3] : '';
+      if (ok === false && reason.startsWith('rate-limited:')) {
+        slot.cooldownUntil = Date.now() + RELAY_RATE_LIMIT_COOLDOWN_MS;
+      }
+      return;
+    }
+
+    if (msgType !== 'EVENT') return;
+    const ev = parsed[2] as Record<string, unknown> | undefined;
+    if (!ev || typeof ev !== 'object') return;
+    if (typeof ev.id !== 'string' || typeof ev.content !== 'string' || ev.kind !== kind) return;
+    if (!seenEventIds.add(ev.id)) return;
+
+    await handleDecodedString(ev.content);
+  }
+
+  async function handleMqttBytes(slot: RelaySlot, chunk: Uint8Array) {
+    const merged = new Uint8Array(slot.mqttRxBuf.length + chunk.length);
+    merged.set(slot.mqttRxBuf, 0);
+    merged.set(chunk, slot.mqttRxBuf.length);
+
+    const { packets, rest } = decodeMqttPackets(merged);
+    slot.mqttRxBuf = rest;
+
+    for (const pkt of packets) {
+      if (closed) return;
+      if (pkt.type === 'connack') {
+        if (pkt.returnCode !== 0) {
+          slot.ws?.close();
+          return;
+        }
+        if (slot.pendingHandshakeAt > 0) {
+          updateSlotLatency(slot, performance.now() - slot.pendingHandshakeAt);
+          slot.pendingHandshakeAt = 0;
+        }
+        slot.isOpen = true;
+        slot.connecting = false;
+        slot.retryMs = RELAY_RECONNECT_BASE_MS;
+        slot.mqttPacketId = (slot.mqttPacketId % 65_000) + 1;
+        try {
+          slot.ws?.send(encodeMqttSubscribe(slot.mqttPacketId, mqttTopic));
+        } catch {
+          // ignore send errors
+        }
+        if (!slot.keepaliveTimer) {
+          slot.keepaliveTimer = setInterval(() => {
+            if (!slot.isOpen || !slot.ws || slot.ws.readyState !== WebSocket.OPEN) return;
+            try {
+              slot.pendingEventAt = performance.now();
+              slot.ws.send(encodeMqttPingReq());
+            } catch {
+              // handled on close
+            }
+          }, MQTT_KEEPALIVE_MS);
+        }
+        flushQueue();
+        scheduleBeacon();
+        notifyStatus();
+      } else if (pkt.type === 'pingresp') {
+        if (slot.pendingEventAt > 0) {
+          updateSlotLatency(slot, performance.now() - slot.pendingEventAt);
+          slot.pendingEventAt = 0;
+          notifyStatus();
+        }
+      } else if (pkt.type === 'publish') {
+        if (pkt.topic !== mqttTopic) continue;
+        const encoded = textDecoder.decode(pkt.payload);
+        await handleDecodedString(encoded);
+      }
+    }
+  }
+
   function connectSlot(slot: RelaySlot) {
     if (closed) return;
     if (slot.retryTimer !== null) {
@@ -524,16 +736,31 @@ export async function createRelayFallback(
 
     let ws: WebSocket;
     try {
-      ws = new WebSocket(slot.url);
+      ws = slot.protocol === 'mqtt' ? new WebSocket(slot.url, 'mqtt') : new WebSocket(slot.url);
+      if (slot.protocol === 'mqtt') ws.binaryType = 'arraybuffer';
     } catch {
       scheduleReconnect(slot);
       return;
     }
     slot.ws = ws;
+    slot.connecting = true;
+    slot.mqttRxBuf = new Uint8Array(0);
+    notifyStatus();
 
     ws.onopen = () => {
       if (closed || slot.ws !== ws) return;
+      slot.pendingHandshakeAt = performance.now();
+      if (slot.protocol === 'mqtt') {
+        try {
+          ws.send(encodeMqttConnect(`gt-${selfPeerId.slice(0, 12)}-${randomId(4)}`, 30));
+        } catch {
+          // handled by close
+        }
+        return;
+      }
+
       slot.isOpen = true;
+      slot.connecting = false;
       slot.retryMs = RELAY_RECONNECT_BASE_MS;
       slot.subId = `gt-${randomId(6)}`;
       const since = Math.max(0, Math.floor(Date.now() / 1000) - SUBSCRIBE_CLOCK_SKEW_SEC);
@@ -552,14 +779,24 @@ export async function createRelayFallback(
       } catch {
         // handled by close
       }
-      flushQueue(slot);
+      flushQueue();
       scheduleBeacon();
       notifyStatus();
     };
 
     ws.onmessage = (event) => {
       if (closed || slot.ws !== ws) return;
-      void handleRelayMessage(slot, String(event.data));
+      if (slot.protocol === 'mqtt') {
+        if (event.data instanceof ArrayBuffer) {
+          void handleMqttBytes(slot, new Uint8Array(event.data));
+        } else if (event.data instanceof Blob) {
+          void event.data.arrayBuffer().then((buf) => {
+            if (!closed && slot.ws === ws) void handleMqttBytes(slot, new Uint8Array(buf));
+          });
+        }
+        return;
+      }
+      void handleNostrMessage(slot, String(event.data));
     };
 
     ws.onerror = () => {
@@ -570,6 +807,11 @@ export async function createRelayFallback(
       if (slot.ws !== ws) return;
       slot.ws = null;
       slot.isOpen = false;
+      slot.connecting = false;
+      if (slot.keepaliveTimer) {
+        clearInterval(slot.keepaliveTimer);
+        slot.keepaliveTimer = null;
+      }
       notifyStatus();
       if (!closed) scheduleReconnect(slot);
     };
@@ -583,47 +825,6 @@ export async function createRelayFallback(
       slot.retryTimer = null;
       connectSlot(slot);
     }, delay);
-  }
-
-  async function handleRelayMessage(slot: RelaySlot, rawData: string) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(rawData);
-    } catch {
-      return;
-    }
-    if (!Array.isArray(parsed)) return;
-
-    const msgType = parsed[0];
-    if (msgType === 'OK') {
-      const ok = parsed[2];
-      const reason = typeof parsed[3] === 'string' ? parsed[3] : '';
-      if (ok === false && reason.startsWith('rate-limited:')) {
-        slot.cooldownUntil = Date.now() + RELAY_RATE_LIMIT_COOLDOWN_MS;
-      }
-      return;
-    }
-
-    if (msgType !== 'EVENT') return;
-    const ev = parsed[2] as Record<string, unknown> | undefined;
-    if (!ev || typeof ev !== 'object') return;
-    if (typeof ev.id !== 'string' || typeof ev.content !== 'string' || ev.kind !== kind) return;
-    if (!seenEventIds.add(ev.id)) return;
-
-    const envelope = await decodeEnvelope(ev.content, selfPeerId, roomKey, getPairwiseKey);
-    if (!envelope || closed) return;
-    if (!seenEnvelopeIds.add(envelope.id)) return;
-
-    if (envelope.ecdhPub && peerPubB64.get(envelope.from) !== envelope.ecdhPub) {
-      peerPubB64.set(envelope.from, envelope.ecdhPub);
-      pairwiseKeys.delete(envelope.from);
-    }
-
-    onPeerSeen?.(envelope.from);
-    if (envelope.payload.type === '__beacon') {
-      return;
-    }
-    onMessage(envelope.payload, envelope.from);
   }
 
   for (const slot of slots) {
@@ -652,7 +853,13 @@ export async function createRelayFallback(
           }
           pendingSnapshots.delete(normalizedTarget);
           lastSnapshotAt.set(normalizedTarget, now);
-          void publishEnvelope(message, normalizedTarget);
+          const nextGen = (latestSnapshotGen.get(normalizedTarget) ?? 0) + 1;
+          latestSnapshotGen.set(normalizedTarget, nextGen);
+          void publishEnvelope(message, normalizedTarget, {
+            kind: 'snapshot',
+            targetKey: normalizedTarget,
+            gen: nextGen,
+          });
           return;
         }
 
@@ -664,8 +871,14 @@ export async function createRelayFallback(
             pendingSnapshots.delete(normalizedTarget);
             if (!queued || closed) return;
             lastSnapshotAt.set(normalizedTarget, Date.now());
-            void publishEnvelope(queued, normalizedTarget);
-          }, Math.max(20, SNAPSHOT_THROTTLE_MS - (now - prevAt)));
+            const nextGen = (latestSnapshotGen.get(normalizedTarget) ?? 0) + 1;
+            latestSnapshotGen.set(normalizedTarget, nextGen);
+            void publishEnvelope(queued, normalizedTarget, {
+              kind: 'snapshot',
+              targetKey: normalizedTarget,
+              gen: nextGen,
+            });
+          }, Math.max(15, SNAPSHOT_THROTTLE_MS - (now - prevAt)));
           snapshotTimers.set(normalizedTarget, timer);
         }
         return;
@@ -680,7 +893,8 @@ export async function createRelayFallback(
           }
           pendingInput = null;
           lastInputAt = now;
-          void publishEnvelope(message, normalizedTarget);
+          latestInputGen += 1;
+          void publishEnvelope(message, normalizedTarget, { kind: 'input', gen: latestInputGen });
           return;
         }
 
@@ -692,8 +906,12 @@ export async function createRelayFallback(
             pendingInput = null;
             if (!queued || closed) return;
             lastInputAt = Date.now();
-            void publishEnvelope(queued.message, queued.target ?? '*');
-          }, Math.max(20, INPUT_THROTTLE_MS - (now - lastInputAt)));
+            latestInputGen += 1;
+            void publishEnvelope(queued.message, queued.target ?? '*', {
+              kind: 'input',
+              gen: latestInputGen,
+            });
+          }, Math.max(15, INPUT_THROTTLE_MS - (now - lastInputAt)));
         }
         return;
       }
@@ -705,6 +923,23 @@ export async function createRelayFallback(
       return slots.filter(
         (slot) => slot.isOpen && slot.ws && slot.ws.readyState === WebSocket.OPEN,
       ).length;
+    },
+
+    getDiagnostics() {
+      const now = Date.now();
+      return slots.map((slot) => ({
+        url: slot.url,
+        protocol: slot.protocol,
+        state:
+          slot.isOpen && slot.ws?.readyState === WebSocket.OPEN
+            ? now < slot.cooldownUntil
+              ? 'cooldown'
+              : 'open'
+            : slot.connecting
+              ? 'connecting'
+              : 'closed',
+        latencyMs: slot.latencyMs,
+      }));
     },
 
     hasPairwiseKey(peerId) {
@@ -739,10 +974,18 @@ export async function createRelayFallback(
           clearTimeout(slot.retryTimer);
           slot.retryTimer = null;
         }
+        if (slot.keepaliveTimer) {
+          clearInterval(slot.keepaliveTimer);
+          slot.keepaliveTimer = null;
+        }
         if (slot.ws) {
           try {
             if (slot.ws.readyState === WebSocket.OPEN) {
-              slot.ws.send(JSON.stringify(['CLOSE', slot.subId]));
+              if (slot.protocol === 'mqtt') {
+                slot.ws.send(encodeMqttDisconnect());
+              } else {
+                slot.ws.send(JSON.stringify(['CLOSE', slot.subId]));
+              }
             }
           } catch {
             // ignore close write errors
@@ -759,6 +1002,7 @@ export async function createRelayFallback(
           slot.ws = null;
         }
         slot.isOpen = false;
+        slot.connecting = false;
       }
     },
   };

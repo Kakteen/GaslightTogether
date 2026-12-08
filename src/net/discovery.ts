@@ -1,5 +1,5 @@
 import { joinRoom } from 'trystero';
-import { CLIENT_VERSION, TRYSTERO_CONFIG } from './config';
+import { CLIENT_VERSION, getEffectiveTrysteroConfig } from './config';
 
 const DISCOVERY_ROOM = 'gaslighttogether-public-lobbies-v1';
 const ENTRY_TTL_MS = 35_000;
@@ -23,7 +23,7 @@ export interface Announcement {
 }
 
 export function attachDiscovery(onUpdate: (entries: PublicListing[]) => void) {
-  const room = joinRoom(TRYSTERO_CONFIG, DISCOVERY_ROOM);
+  const room = joinRoom(getEffectiveTrysteroConfig(), DISCOVERY_ROOM);
   const action = room.makeAction<Record<string, string | number | boolean>>('lobby-directory');
   const entries = new Map<string, PublicListing>();
   let announcement: Announcement | null = null;

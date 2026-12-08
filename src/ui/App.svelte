@@ -2,7 +2,14 @@
   import { onMount } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import { setRelayConnectivity } from 'trystero';
-  import { connectLobby, createRoomCode, type LobbyConnection, type PeerData } from '../net/lobby';
+  import {
+    connectLobby,
+    createRoomCode,
+    type LobbyConnection,
+    type LobbyDiagnostics,
+    type PeerData,
+    type TransportMode,
+  } from '../net/lobby';
   import { CLIENT_VERSION } from '../net/config';
   import { applyHostPromotion, electFallbackHost, pickRandomNextHost } from '../net/hostMigration';
   import { buildInviteShareData, buildInviteUrl, extractInviteCode } from '../net/invite';
@@ -24,7 +31,8 @@
   import MinimapModal from './MinimapModal.svelte';
   import SecurityCamsModal from './SecurityCamsModal.svelte';
   import AdminMapModal from './AdminMapModal.svelte';
-  import SettingsModal from './SettingsModal.svelte';
+  import SettingsModal, { type SettingsTab } from './SettingsModal.svelte';
+  import PingIndicator from './PingIndicator.svelte';
   import TouchJoystick from './TouchJoystick.svelte';
   import {
     nearAdminTable,
@@ -88,6 +96,7 @@
   let minimapOpen = $state(false);
   let activeMonitor = $state<'cams' | 'admin' | null>(null);
   let settingsOpen = $state(false);
+  let settingsTab = $state<SettingsTab>('themes');
   let tasksExpanded = $state(true);
   let isFullscreen = $state(false);
   let localCompleted = $state<string[]>([]);
@@ -98,6 +107,9 @@
   let exitTimer: number | undefined;
   let hostElectionTimer: number | undefined;
   let lastPong = Date.now();
+  let rttMs = $state<number | null>(null);
+  let transportMode = $state<TransportMode>('connecting');
+  let liveDiagnostics = $state<LobbyDiagnostics | null>(null);
   let lastLocalChat = 0;
   let lastRecovery = 0;
   let volume = $state(getSoundVolume());
@@ -141,6 +153,36 @@
 
   const peerLastSeen = new SvelteMap<string, number>();
   const peerJoinedAt = new SvelteMap<string, number>();
+  const peerRtts = new SvelteMap<string, number>();
+
+  function openSettings(tab: SettingsTab = 'themes') {
+    settingsTab = tab;
+    settingsOpen = true;
+    if (connection && !demoMode) {
+      liveDiagnostics = connection.getDiagnostics();
+    }
+    if (gameSnapshot) move(0, 0);
+  }
+
+  function recordPongRtt(sender: string, sentAtRaw: unknown) {
+    const sentAt = Number(sentAtRaw);
+    if (!Number.isFinite(sentAt) || sentAt <= 0) return;
+    const sample = Math.max(1, Math.min(9_999, Date.now() - sentAt));
+    if (!isHost) {
+      rttMs = rttMs === null ? sample : Math.round(rttMs * 0.65 + sample * 0.35);
+      return;
+    }
+    if (!sender || sender === me) return;
+    const prev = peerRtts.get(sender);
+    peerRtts.set(sender, prev === undefined ? sample : Math.round(prev * 0.65 + sample * 0.35));
+    const activeValues = [...peerRtts.entries()]
+      .filter(([id]) => players.some((p) => p.id === id))
+      .map(([, val]) => val)
+      .sort((a, b) => a - b);
+    if (activeValues.length > 0) {
+      rttMs = activeValues[Math.floor(activeValues.length / 2)]!;
+    }
+  }
 
   function isTypingInForm(target: EventTarget | null): boolean {
     if (!(target instanceof HTMLElement)) return false;
@@ -369,9 +411,15 @@
     const existed = players.some((player) => player.id === peerId);
     peerLastSeen.delete(peerId);
     peerJoinedAt.delete(peerId);
+    peerRtts.delete(peerId);
     simulation?.removePlayer(peerId);
     if (existed) {
       players = players.filter((player) => player.id !== peerId);
+      const activeValues = [...peerRtts.entries()]
+        .filter(([id]) => players.some((p) => p.id === id))
+        .map(([, val]) => val)
+        .sort((a, b) => a - b);
+      rttMs = activeValues.length > 0 ? activeValues[Math.floor(activeValues.length / 2)]! : null;
       status = 'A crewmate left the room';
       sync();
     }
@@ -410,6 +458,7 @@
     }
     if (message.type === 'pong') {
       lastPong = Date.now();
+      recordPongRtt(sender, message.sentAt);
       if (!isHost && !gameSnapshot && !players.some((player) => player.id === me)) {
         connection?.send({ type: 'hello', version: CLIENT_VERSION, name, color }, sender || undefined);
       }
@@ -690,6 +739,10 @@
     kickedPeers = [];
     peerLastSeen.clear();
     peerJoinedAt.clear();
+    peerRtts.clear();
+    rttMs = 0;
+    transportMode = 'p2p';
+    liveDiagnostics = null;
     clearMatchUi();
     players = [
       { id: 'demo-human', name, color, ready: true, host: true },
@@ -986,9 +1039,13 @@
     const via =
       mode === 'p2p'
         ? 'Direct P2P'
-        : mode === 'relay'
-          ? 'Wi-Fi relay fallback'
-          : 'P2P + relay';
+        : mode === 'mqtt'
+          ? 'MQTT WSS relay'
+          : mode === 'nostr'
+            ? 'Nostr relay'
+            : mode === 'relay'
+              ? 'Multi-protocol relay'
+              : 'P2P + relay';
     return `Connected to ${roomCode} (${via}) — ${count} crew aboard`;
   }
 
@@ -1046,14 +1103,20 @@
       kickedPeers = [];
       peerLastSeen.clear();
       peerJoinedAt.clear();
+      peerRtts.clear();
+      rttMs = null;
+      transportMode = connection.getTransportMode();
+      liveDiagnostics = connection.getDiagnostics();
       lastPong = Date.now();
       players = [{ id: connection.id, name, color, ready: host, host }];
       simulation = host ? createHostSimulation(connection.id) : null;
       connection.onMessage(apply);
       connection.onTransportChange?.((mode) => {
+        transportMode = mode;
+        liveDiagnostics = connection?.getDiagnostics() ?? null;
         if (gameSnapshot) return;
         if (mode === 'offline' && players.length <= 1) {
-          status = 'Unable to reach relays — open Wi-Fi may block WebSockets.';
+          status = 'Unable to reach relays — check Settings → Network or custom TURN.';
           return;
         }
         if (players.length > 1 && isConnectionStatus(status)) {
@@ -1126,6 +1189,10 @@
       heartbeat = window.setInterval(() => {
         if (!connection || demoMode) return;
         const now = Date.now();
+        transportMode = connection.getTransportMode();
+        if (settingsOpen && settingsTab === 'network') {
+          liveDiagnostics = connection.getDiagnostics();
+        }
         if (!isHost && now - lastPong > 18_000) {
           status = 'Connection delayed; retrying public relay signaling…';
           if (now - lastRecovery > 20_000) {
@@ -1157,9 +1224,10 @@
           connection.send({ type: 'hello', version: CLIENT_VERSION, name, color });
         }
         connection.send({ type: 'ping', sentAt: now });
-      }, 2_500);
+      }, 2_000);
       if (!host) {
         connection.send({ type: 'hello', version: CLIENT_VERSION, name, color });
+        connection.send({ type: 'ping', sentAt: Date.now() });
         window.setTimeout(() => {
           if (connection && !demoMode && !isHost && !hostPeerId && !gameSnapshot) {
             connection.send({ type: 'hello', version: CLIENT_VERSION, name, color });
@@ -1278,6 +1346,10 @@
     kickedPeers = [];
     peerLastSeen.clear();
     peerJoinedAt.clear();
+    peerRtts.clear();
+    rttMs = null;
+    transportMode = 'connecting';
+    liveDiagnostics = null;
     color = loadSavedColor();
     clearMatchUi();
     directory?.announce(null);
@@ -1404,6 +1476,14 @@
         </div>
 
         <div class="header-controls">
+          <PingIndicator
+            {rttMs}
+            {transportMode}
+            {demoMode}
+            {isHost}
+            peerCount={players.length}
+            onClick={() => openSettings('network')}
+          />
           {#if demoMode && gameSnapshot.phase === 'playing'}
             <button
               class="hdr-btn"
@@ -1427,10 +1507,7 @@
           </button>
           <button
             class="hdr-btn"
-            onclick={() => {
-              settingsOpen = true;
-              move(0, 0);
-            }}
+            onclick={() => openSettings('themes')}
           >
             SETTINGS
           </button>
@@ -1449,6 +1526,7 @@
             speed: gameSnapshot.speed,
             input: { x: gameSnapshot.input.x, y: gameSnapshot.input.y },
             localInput,
+            ackSeq: gameSnapshot.ackSeq,
             phase: gameSnapshot.phase,
             assignedTasks,
             completedTasks: localCompleted,
@@ -1878,7 +1956,7 @@
       onChooseColor={chooseHomeColor}
       onConnect={connect}
       onStartDemo={startDemoLobby}
-      onOpenSettings={() => (settingsOpen = true)}
+      onOpenSettings={() => openSettings('themes')}
       onToggleFullscreen={toggleFullscreen}
     />
   {:else}
@@ -1895,6 +1973,8 @@
       bind:chatDraft
       {status}
       {isFullscreen}
+      {rttMs}
+      {transportMode}
       onCopyInvite={copyInvite}
       onShareInvite={shareInvite}
       onChooseColor={chooseColor}
@@ -1903,7 +1983,8 @@
       onStartGame={startGame}
       onToggleReady={toggleReady}
       onSendChat={sendChat}
-      onOpenSettings={() => (settingsOpen = true)}
+      onOpenSettings={() => openSettings('themes')}
+      onOpenNetwork={() => openSettings('network')}
       onToggleFullscreen={toggleFullscreen}
       onExit={exitRoom}
     />
@@ -1913,6 +1994,21 @@
     <SettingsModal
       {prefs}
       {volume}
+      initialTab={settingsTab}
+      diagnostics={liveDiagnostics ?? (connection && !demoMode ? connection.getDiagnostics() : null)}
+      {rttMs}
+      {demoMode}
+      onReconnect={() => {
+        setRelayConnectivity('online');
+        connection?.reconnect();
+        liveDiagnostics = connection?.getDiagnostics() ?? null;
+      }}
+      onNetworkSettingsChanged={() => {
+        if (connection && !demoMode) {
+          connection.reconnect();
+          liveDiagnostics = connection.getDiagnostics();
+        }
+      }}
       onUpdatePrefs={updatePrefs}
       onUpdateVolume={updateVolume}
       onClose={() => (settingsOpen = false)}
