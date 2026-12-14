@@ -1,6 +1,6 @@
 import { normalizeCosmeticLoadout } from '../game/cosmetics';
 import { DEFAULT_SETTINGS } from '../game/defaults';
-import { DROPSHIP_MAP, getMapById, lineVisible, roomAt } from '../game/map';
+import { DROPSHIP_MAP, getMapById, isSabotageKind, lineVisible, roomAt } from '../game/map';
 import {
   allAliveVoted,
   attemptKill,
@@ -17,12 +17,14 @@ import {
   moveLobbyPlayer,
   movePlayer,
   nearAdminTable,
-  nearPowerSwitch,
   nearSecurityTerminal,
   resolveMeetingVotes,
+  resolveSabotage,
   resumeFromMeeting,
   startMeeting,
+  tickCriticalSabotage,
   travelVent,
+  triggerSabotage,
   visiblePlayerIds,
 } from '../game/rules';
 import type { ChatChannel, GameSettings, GameState, Role } from '../game/types';
@@ -31,7 +33,6 @@ import { isClientMessage } from './protocol';
 
 const TICK_MS = 33;
 const VISION_SABOTAGE_SCALE = 0.38;
-const SABOTAGE_COOLDOWN_MS = 25_000;
 
 export class GameHost {
   private state: GameState | null = null;
@@ -522,11 +523,13 @@ export class GameHost {
       }
     }
     const prevWinner = state.winner;
+    const criticalExpired = tickCriticalSabotage(state, now);
     checkWinner(state);
     if (
       this.dirty ||
       anyMoved ||
       ventExpired ||
+      criticalExpired ||
       state.winner !== prevWinner ||
       now - this.lastPublishAt >= 200
     ) {
@@ -579,32 +582,11 @@ export class GameHost {
       }
     }
     if (message.action === 'sabotage') {
-      const player = state.players[id];
-      if (
-        state.phase === 'playing' &&
-        player?.alive &&
-        player.role === 'impostor' &&
-        state.settings.visionSabotage &&
-        !state.sabotageActive &&
-        now >= state.sabotageCooldownEndsAt
-      ) {
-        state.sabotageActive = true;
-        state.message = `LIGHTS SABOTAGED · Restore power in ${map.rooms.find((r) => r.id === map.powerSwitch.room)?.name ?? 'Electrical'}`;
-      }
+      const kind = isSabotageKind(message.target) ? message.target : 'lights';
+      triggerSabotage(state, id, kind, now);
     }
     if (message.action === 'restore') {
-      const player = state.players[id];
-      if (
-        state.phase === 'playing' &&
-        player?.alive &&
-        player.role === 'crew' &&
-        state.sabotageActive &&
-        nearPowerSwitch(player.position, map)
-      ) {
-        state.sabotageActive = false;
-        state.sabotageCooldownEndsAt = now + SABOTAGE_COOLDOWN_MS;
-        state.message = 'Power restored. Return to your duties.';
-      }
+      resolveSabotage(state, id, now);
     }
     if (message.action === 'vote') {
       if (castVote(state, id, message.vote ?? null) && allAliveVoted(state) && state.meeting) {
@@ -658,6 +640,8 @@ export class GameHost {
           killCooldownMs: 0,
           sabotageCooldownMs: 0,
           sabotageActive: false,
+          sabotageKind: null,
+          sabotageEndsAt: 0,
           ventId: null,
           ventTimeLeftMs: 0,
           meeting: null,
@@ -691,7 +675,9 @@ export class GameHost {
       ? (state.players[state.meeting.reporter]?.name ?? 'Crewmate')
       : '';
     const ghostVision = Math.hypot(map.width, map.height) * map.tileSize;
-    const effectiveBodyVision = state.sabotageActive
+    const isLightsSabotage =
+      state.sabotageActive && (!state.sabotageKind || state.sabotageKind === 'lights');
+    const effectiveBodyVision = isLightsSabotage
       ? state.settings.vision * VISION_SABOTAGE_SCALE
       : state.settings.vision;
 
@@ -722,7 +708,7 @@ export class GameHost {
       const visibleIds = new Set(
         state.phase === 'meeting' || state.phase === 'ended'
           ? allPlayerIds
-          : visiblePlayerIds(state, id, state.sabotageActive ? VISION_SABOTAGE_SCALE : 1),
+          : visiblePlayerIds(state, id, isLightsSabotage ? VISION_SABOTAGE_SCALE : 1),
       );
       const me = state.players[id]!;
       const visible: VisiblePlayer[] = allPlayers
@@ -781,7 +767,7 @@ export class GameHost {
         players: visible,
         bodies,
         vision: me.alive ? state.settings.vision : ghostVision,
-        visionScale: state.sabotageActive && me.role === 'crew' && me.alive ? VISION_SABOTAGE_SCALE : 1,
+        visionScale: isLightsSabotage && me.role === 'crew' && me.alive ? VISION_SABOTAGE_SCALE : 1,
         speed: state.settings.speed,
         input: { x: selfInput?.dx ?? 0, y: selfInput?.dy ?? 0 },
         ackSeq: selfInput?.seq ?? 0,
@@ -793,6 +779,8 @@ export class GameHost {
         killCooldownMs,
         sabotageCooldownMs,
         sabotageActive: state.sabotageActive,
+        sabotageKind: state.sabotageKind ?? null,
+        sabotageEndsAt: state.sabotageEndsAt ?? 0,
         ventId: me.ventId,
         ventTimeLeftMs: me.ventId ? Math.max(0, me.ventExpiresAt - now) : 0,
         meeting: state.meeting && meetingPlayers

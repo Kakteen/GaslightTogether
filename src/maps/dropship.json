@@ -108,6 +108,28 @@
       "w": 1.9,
       "h": 1.7,
       "blocksVision": false
+    },
+    {
+      "id": "obs-drop-seats-n",
+      "room": "dropship",
+      "kind": "bench",
+      "shape": "rect",
+      "x": 8.6,
+      "y": 4.1,
+      "w": 6.4,
+      "h": 0.75,
+      "blocksVision": false
+    },
+    {
+      "id": "obs-drop-seats-s",
+      "room": "dropship",
+      "kind": "bench",
+      "shape": "rect",
+      "x": 8.6,
+      "y": 13.15,
+      "w": 6.4,
+      "h": 0.75,
+      "blocksVision": false
     }
   ],
   "tasks": [],

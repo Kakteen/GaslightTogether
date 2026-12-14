@@ -18,7 +18,7 @@
   "securityTerminal": {
     "room": "security",
     "x": 48.5,
-    "y": 24.0
+    "y": 23.0
   },
   "adminTable": {
     "room": "cockpit",
@@ -107,32 +107,72 @@
   ],
   "walls": [],
   "obstacles": [
+    { "id": "obs-air-vault-ruby", "room": "vault", "kind": "shields-core", "shape": "circle", "x": 6.4, "y": 9.2, "r": 0.9, "blocksVision": false },
+    { "id": "obs-air-vault", "room": "vault", "kind": "gold-crate", "shape": "rect", "x": 8.2, "y": 6.3, "w": 2.4, "h": 1.6, "blocksVision": true },
+    { "id": "obs-air-vault-safe", "room": "vault", "kind": "generator", "shape": "rect", "x": 4.4, "y": 11.4, "w": 1.8, "h": 1.8, "blocksVision": true },
+
+    { "id": "obs-air-brig-cells", "room": "brig", "kind": "brig-cells", "shape": "rect", "x": 15.0, "y": 6.2, "w": 6.8, "h": 1.4, "blocksVision": false },
+    { "id": "obs-air-brig-desk", "room": "brig", "kind": "desk", "shape": "rect", "x": 17.4, "y": 11.4, "w": 2.4, "h": 1.1, "blocksVision": false },
+
+    { "id": "obs-air-cockpit-helm", "room": "cockpit", "kind": "helm", "shape": "rect", "x": 4.15, "y": 18.2, "w": 1.25, "h": 5.2, "blocksVision": false },
+    { "id": "obs-air-cockpit", "room": "cockpit", "kind": "admin-table", "shape": "rect", "x": 7.0, "y": 20.2, "w": 2.4, "h": 1.6, "blocksVision": false },
+
+    { "id": "obs-air-engine-n", "room": "engine", "kind": "engine-core", "shape": "rect", "x": 17.0, "y": 15.5, "w": 2.6, "h": 2.4, "blocksVision": true },
+    { "id": "obs-air-engine-s", "room": "engine", "kind": "engine-core", "shape": "rect", "x": 17.0, "y": 19.6, "w": 2.6, "h": 2.4, "blocksVision": true },
+
+    { "id": "obs-air-armory-rack", "room": "armory", "kind": "weapons-rack", "shape": "rect", "x": 14.2, "y": 24.3, "w": 3.4, "h": 1.2, "blocksVision": false },
+    { "id": "obs-air-armory-crates", "room": "armory", "kind": "crate", "shape": "rect", "x": 18.0, "y": 28.2, "w": 2.0, "h": 1.6, "blocksVision": true },
+
+    { "id": "obs-air-view-scope", "room": "viewing", "kind": "telescope", "shape": "circle", "x": 5.6, "y": 34.0, "r": 0.78, "blocksVision": false },
+    { "id": "obs-air-view-pump", "room": "viewing", "kind": "scrubber", "shape": "rect", "x": 4.4, "y": 29.0, "w": 1.8, "h": 1.3, "blocksVision": false },
+
+    { "id": "obs-air-kitchen-grill", "room": "kitchen", "kind": "counter", "shape": "rect", "x": 13.6, "y": 33.4, "w": 4.6, "h": 1.2, "blocksVision": false },
+    { "id": "obs-air-kitchen-island", "room": "kitchen", "kind": "dining-table", "shape": "rect", "x": 16.8, "y": 36.8, "w": 2.8, "h": 1.5, "blocksVision": false },
+    { "id": "obs-air-kitchen-fridge", "room": "kitchen", "kind": "server-rack", "shape": "rect", "x": 20.6, "y": 33.5, "w": 1.6, "h": 2.4, "blocksVision": false },
+
+    { "id": "obs-air-gap-console", "room": "gap", "kind": "counter", "shape": "rect", "x": 28.6, "y": 10.3, "w": 2.6, "h": 1.0, "blocksVision": false },
+
     { "id": "obs-air-meeting", "room": "meeting", "kind": "emergency-table", "shape": "circle", "x": 42.5, "y": 10.5, "r": 1.35, "blocksVision": false },
-    { "id": "obs-air-vault", "room": "vault", "kind": "crate", "shape": "rect", "x": 6.8, "y": 8.6, "w": 2.4, "h": 2.2, "blocksVision": true },
-    { "id": "obs-air-engine", "room": "engine", "kind": "engine-core", "shape": "rect", "x": 17.2, "y": 17.2, "w": 2.6, "h": 3.4, "blocksVision": true },
-    { "id": "obs-air-mainhall", "room": "mainhall", "kind": "dining-table", "shape": "rect", "x": 32.8, "y": 22.8, "w": 2.8, "h": 2.0, "blocksVision": false },
-    { "id": "obs-air-cargo", "room": "cargo", "kind": "crate", "shape": "rect", "x": 59.8, "y": 24.4, "w": 2.8, "h": 2.6, "blocksVision": true },
+
+    { "id": "obs-air-records-shelves", "room": "records", "kind": "server-rack", "shape": "rect", "x": 51.2, "y": 6.4, "w": 4.2, "h": 1.3, "blocksVision": false },
+    { "id": "obs-air-records-desk", "room": "records", "kind": "desk", "shape": "rect", "x": 53.6, "y": 11.4, "w": 2.8, "h": 1.3, "blocksVision": false },
+
+    { "id": "obs-air-lounge-couch", "room": "lounge", "kind": "couch", "shape": "rect", "x": 62.2, "y": 10.5, "w": 3.8, "h": 1.3, "blocksVision": false },
+    { "id": "obs-air-lounge-stalls", "room": "lounge", "kind": "brig-cells", "shape": "rect", "x": 67.0, "y": 12.8, "w": 1.5, "h": 3.8, "blocksVision": false },
+
+    { "id": "obs-air-mainhall", "room": "mainhall", "kind": "dining-table", "shape": "rect", "x": 32.8, "y": 23.0, "w": 3.0, "h": 1.8, "blocksVision": false },
+    { "id": "obs-air-main-darkroom", "room": "mainhall", "kind": "crate", "shape": "rect", "x": 37.8, "y": 19.6, "w": 2.2, "h": 1.8, "blocksVision": true },
+
+    { "id": "obs-air-sec-bank", "room": "security", "kind": "desk", "shape": "rect", "x": 46.8, "y": 20.5, "w": 4.0, "h": 1.2, "blocksVision": false },
+    { "id": "obs-air-sec-rack", "room": "security", "kind": "server-rack", "shape": "rect", "x": 51.2, "y": 24.4, "w": 1.3, "h": 2.4, "blocksVision": false },
+
+    { "id": "obs-air-cargo-safe", "room": "cargo", "kind": "reactor-core", "shape": "rect", "x": 62.4, "y": 21.4, "w": 2.6, "h": 2.2, "blocksVision": true },
+    { "id": "obs-air-cargo", "room": "cargo", "kind": "crate", "shape": "rect", "x": 58.6, "y": 25.0, "w": 2.8, "h": 2.4, "blocksVision": true },
+
     { "id": "obs-air-elec", "room": "electrical", "kind": "generator", "shape": "rect", "x": 30.2, "y": 34.0, "w": 2.2, "h": 2.8, "blocksVision": true },
-    { "id": "obs-air-cockpit", "room": "cockpit", "kind": "admin-table", "shape": "rect", "x": 6.8, "y": 20.2, "w": 2.4, "h": 1.6, "blocksVision": false }
+    { "id": "obs-air-elec-breakers", "room": "electrical", "kind": "counter", "shape": "rect", "x": 26.5, "y": 31.5, "w": 1.0, "h": 2.6, "blocksVision": false },
+
+    { "id": "obs-air-med-beds", "room": "medical", "kind": "bed", "shape": "rect", "x": 49.0, "y": 32.8, "w": 1.4, "h": 3.8, "blocksVision": false },
+    { "id": "obs-air-med-cabinet", "room": "medical", "kind": "analyzer", "shape": "rect", "x": 56.2, "y": 33.4, "w": 1.8, "h": 2.4, "blocksVision": false }
   ],
   "tasks": [
-    { "id": "air-vault-ruby", "name": "Polish Vault ruby", "room": "vault", "type": "shields", "x": 5.6, "y": 7.6 },
-    { "id": "air-brig-card", "name": "Inspect Brig manifest", "room": "brig", "type": "card", "x": 18.5, "y": 8.0 },
-    { "id": "air-cockpit-chart", "name": "Stabilize Cockpit steering", "room": "cockpit", "type": "chart", "x": 5.5, "y": 18.2 },
-    { "id": "air-engine-align", "name": "Adjust Engine output", "room": "engine", "type": "engine", "x": 15.6, "y": 16.5 },
+    { "id": "air-vault-ruby", "name": "Polish Vault ruby", "room": "vault", "type": "shields", "x": 5.4, "y": 7.6 },
+    { "id": "air-brig-card", "name": "Inspect Brig manifest", "room": "brig", "type": "card", "x": 18.5, "y": 8.8 },
+    { "id": "air-cockpit-chart", "name": "Stabilize Cockpit steering", "room": "cockpit", "type": "chart", "x": 6.0, "y": 18.2 },
+    { "id": "air-engine-align", "name": "Adjust Engine output", "room": "engine", "type": "engine", "x": 15.4, "y": 16.5 },
     { "id": "air-armory-ast", "name": "Put away Armory gear", "room": "armory", "type": "asteroids", "x": 16.5, "y": 26.5 },
-    { "id": "air-kitchen-chute", "name": "Make Kitchen burger", "room": "kitchen", "type": "chute", "x": 17.5, "y": 38.0 },
-    { "id": "air-gap-upload", "name": "Download Gap telemetry", "room": "gap", "type": "download", "x": 29.8, "y": 13.5 },
+    { "id": "air-kitchen-chute", "name": "Make Kitchen burger", "room": "kitchen", "type": "chute", "x": 17.5, "y": 39.2 },
+    { "id": "air-gap-upload", "name": "Download Gap telemetry", "room": "gap", "type": "download", "x": 29.8, "y": 12.6 },
     { "id": "air-records-o2", "name": "Sort Records files", "room": "records", "type": "o2filter", "x": 55.0, "y": 8.8 },
     { "id": "air-lounge-comms", "name": "Tune Lounge radio", "room": "lounge", "type": "comms", "x": 65.5, "y": 14.0 },
     { "id": "air-cargo-safe", "name": "Unlock Cargo safe", "room": "cargo", "type": "sequence", "x": 64.5, "y": 26.5 },
-    { "id": "air-elec-cal", "name": "Reset Electrical breakers", "room": "electrical", "type": "calibrate", "x": 27.6, "y": 33.0 },
+    { "id": "air-elec-cal", "name": "Reset Electrical breakers", "room": "electrical", "type": "calibrate", "x": 28.0, "y": 32.6 },
     { "id": "air-med-scan", "name": "Run Medical bio-scan", "room": "medical", "type": "scan", "x": 54.0, "y": 36.5 },
     { "id": "air-main-wires", "name": "Fix Main Hall wires", "room": "mainhall", "type": "wires", "x": 28.0, "y": 21.0 },
     { "id": "air-view-fuel", "name": "Refuel Viewing pump", "room": "viewing", "type": "fuel", "x": 7.0, "y": 32.5 }
   ],
   "vents": [
-    { "id": "avent-vault", "room": "vault", "x": 10.2, "y": 7.4, "links": ["avent-cockpit", "avent-gap"] },
+    { "id": "avent-vault", "room": "vault", "x": 10.2, "y": 12.2, "links": ["avent-cockpit", "avent-gap"] },
     { "id": "avent-cockpit", "room": "cockpit", "x": 5.5, "y": 24.4, "links": ["avent-vault", "avent-viewing"] },
     { "id": "avent-viewing", "room": "viewing", "x": 9.2, "y": 34.4, "links": ["avent-cockpit", "avent-kitchen"] },
     { "id": "avent-kitchen", "room": "kitchen", "x": 21.0, "y": 39.2, "links": ["avent-viewing", "avent-main"] },

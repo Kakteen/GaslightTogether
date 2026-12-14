@@ -3,6 +3,7 @@ export type Phase = 'lobby' | 'role-reveal' | 'playing' | 'meeting' | 'ended';
 export type MeetingOutcome = 'ejected' | 'tie' | 'skipped';
 export type ChatChannel = 'crew' | 'ghost';
 export type MapId = 'skeld' | 'mira' | 'polus' | 'airship';
+export type SabotageKind = 'lights' | 'reactor' | 'o2';
 export type Vec2 = { x: number; y: number };
 
 export type CosmeticSlot = 'hat' | 'visor' | 'skin' | 'pet' | 'nameplate';
@@ -73,9 +74,11 @@ export interface KillEvent {
   killerId: string;
   killerName: string;
   killerColor: string;
+  killerCosmetics?: CosmeticLoadout;
   victimId: string;
   victimName: string;
   victimColor: string;
+  victimCosmetics?: CosmeticLoadout;
   at: number;
 }
 
@@ -92,6 +95,8 @@ export interface GameState {
   meeting: MeetingState | null;
   completedTasks: string[];
   sabotageActive: boolean;
+  sabotageKind?: SabotageKind | null;
+  sabotageEndsAt?: number;
   sabotageCooldownEndsAt: number;
   lastKill: KillEvent | null;
   winner: 'crew' | 'impostor' | null;

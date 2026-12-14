@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { getMapById, roomNameById } from '../game/map';
-  import type { MapId, Vec2 } from '../game/types';
+  import { getMapById, getSabotageStation, roomNameById } from '../game/map';
+  import type { MapId, SabotageKind, Vec2 } from '../game/types';
 
   let {
     mapId = 'skeld',
@@ -9,6 +9,7 @@
     assignedTasks,
     completedTasks,
     sabotageActive,
+    sabotageKind = null,
     isImpostor,
     onClose,
   }: {
@@ -18,12 +19,14 @@
     assignedTasks: string[];
     completedTasks: string[];
     sabotageActive: boolean;
+    sabotageKind?: SabotageKind | null;
     isImpostor: boolean;
     onClose: () => void;
   } = $props();
 
   const map = $derived(getMapById(mapId));
-  const powerRoomName = $derived(roomNameById(map, map.powerSwitch.room));
+  const sabotageStation = $derived(getSabotageStation(map, sabotageKind ?? 'lights'));
+  const sabotageRoomName = $derived(roomNameById(map, sabotageStation.room));
 
   const remainingTasks = $derived(
     map.tasks.filter(
@@ -128,6 +131,40 @@
         </text>
       {/each}
 
+      {#each map.obstacles ?? [] as obs (obs.id)}
+        {#if obs.shape === 'circle'}
+          <circle
+            cx={obs.x}
+            cy={obs.y}
+            r={obs.r ?? 0.7}
+            fill={obs.kind === 'o2-tree' ? '#16a34a' : obs.kind === 'emergency-table' ? '#64748b' : '#475569'}
+            fill-opacity="0.48"
+            stroke="#0b1014"
+            stroke-width="0.14"
+          />
+        {:else}
+          <rect
+            x={obs.x}
+            y={obs.y}
+            width={obs.w ?? 1.4}
+            height={obs.h ?? 1.1}
+            rx="0.22"
+            fill={obs.kind === 'lava-pit'
+              ? '#ea580c'
+              : obs.kind === 'reactor-core'
+                ? '#0284c7'
+                : obs.kind === 'engine-core' || obs.kind === 'boiler-tank'
+                  ? '#d97706'
+                  : obs.kind === 'gold-crate'
+                    ? '#eab308'
+                    : '#475569'}
+            fill-opacity={obs.kind === 'lava-pit' ? '0.62' : '0.42'}
+            stroke="#0b1014"
+            stroke-width="0.14"
+          />
+        {/if}
+      {/each}
+
       <circle
         cx={map.emergencyButton.x}
         cy={map.emergencyButton.y}
@@ -139,14 +176,15 @@
 
       {#if sabotageActive}
         <circle
-          cx={map.powerSwitch.x}
-          cy={map.powerSwitch.y}
-          r="1.3"
+          cx={sabotageStation.x}
+          cy={sabotageStation.y}
+          r="1.45"
           fill="var(--coral)"
-          fill-opacity="0.35"
+          fill-opacity="0.38"
           stroke="var(--coral)"
-          stroke-width="0.3"
+          stroke-width="0.32"
         />
+        <circle cx={sabotageStation.x} cy={sabotageStation.y} r="0.55" fill="var(--coral)" />
       {/if}
 
       {#each remainingTasks as task (task.id)}
@@ -188,7 +226,9 @@
         </div>
       {/if}
       {#if sabotageActive}
-        <p class="sabotage-note">Lights sabotaged — restore power in {powerRoomName}.</p>
+        <p class="sabotage-note">
+          {sabotageStation.label} — {sabotageStation.actionLabel} in {sabotageRoomName}.
+        </p>
       {/if}
     </div>
   </div>

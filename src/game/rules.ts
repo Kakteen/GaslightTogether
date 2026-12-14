@@ -2,9 +2,11 @@ import { DEFAULT_SETTINGS } from './defaults';
 import {
   DROPSHIP_MAP,
   getMapById,
+  getSabotageStation,
   isWalkable,
   lineVisible,
   roomAt,
+  roomNameById,
   STATION_MAP,
   type GameMap,
 } from './map';
@@ -15,6 +17,7 @@ import type {
   MeetingOutcome,
   PlayerState,
   Role,
+  SabotageKind,
   Vec2,
 } from './types';
 
@@ -118,6 +121,8 @@ export function createLobbyGameState(
     meeting: null,
     completedTasks: [],
     sabotageActive: false,
+    sabotageKind: null,
+    sabotageEndsAt: 0,
     sabotageCooldownEndsAt: 0,
     lastKill: null,
     winner: null,
@@ -211,6 +216,8 @@ export function createGameState(
     meeting: null,
     completedTasks: [],
     sabotageActive: false,
+    sabotageKind: null,
+    sabotageEndsAt: 0,
     sabotageCooldownEndsAt: 0,
     lastKill: null,
     winner: null,
@@ -276,9 +283,11 @@ export function attemptKill(
     killerId: killer.id,
     killerName: killer.name,
     killerColor: killer.color,
+    ...(killer.cosmetics ? { killerCosmetics: killer.cosmetics } : {}),
     victimId: target.id,
     victimName: target.name,
     victimColor: target.color,
+    ...(target.cosmetics ? { victimCosmetics: target.cosmetics } : {}),
     at: now,
   };
   state.bodies.push({
@@ -416,6 +425,101 @@ export function nearPowerSwitch(pos: Vec2, map: GameMap = STATION_MAP): boolean 
   return Math.hypot(pos.x - swPos.x, pos.y - swPos.y) <= 68 && lineVisible(map, pos, swPos);
 }
 
+export function nearSabotageStation(
+  pos: Vec2,
+  map: GameMap = STATION_MAP,
+  kind: SabotageKind = 'lights',
+): boolean {
+  if (kind === 'lights') return nearPowerSwitch(pos, map);
+  const station = getSabotageStation(map, kind);
+  const stPos = { x: station.x * map.tileSize, y: station.y * map.tileSize };
+  return Math.hypot(pos.x - stPos.x, pos.y - stPos.y) <= 72 && lineVisible(map, pos, stPos);
+}
+
+export const CRITICAL_SABOTAGE_MS = 35_000;
+export const SABOTAGE_COOLDOWN_DURATION_MS = 25_000;
+
+export function triggerSabotage(
+  state: GameState,
+  playerId: string,
+  kind: SabotageKind,
+  now: number,
+): boolean {
+  const player = state.players[playerId];
+  if (
+    state.phase !== 'playing' ||
+    !player?.alive ||
+    player.role !== 'impostor' ||
+    state.sabotageActive ||
+    now < state.sabotageCooldownEndsAt
+  ) {
+    return false;
+  }
+  if (kind === 'lights' && !state.settings.visionSabotage) return false;
+  const map = activeGameMap(state);
+  const station = getSabotageStation(map, kind);
+  const roomLabel = roomNameById(map, station.room);
+  state.sabotageActive = true;
+  state.sabotageKind = kind;
+  state.sabotageEndsAt = kind === 'lights' ? 0 : now + CRITICAL_SABOTAGE_MS;
+  state.message =
+    kind === 'lights'
+      ? `LIGHTS SABOTAGED · Restore power in ${roomLabel}`
+      : `${station.label.toUpperCase()} · Fix in ${roomLabel}!`;
+  state.version += 1;
+  return true;
+}
+
+export function resolveSabotage(state: GameState, playerId: string, now: number): boolean {
+  const player = state.players[playerId];
+  if (
+    state.phase !== 'playing' ||
+    !player?.alive ||
+    player.role !== 'crew' ||
+    !state.sabotageActive
+  ) {
+    return false;
+  }
+  const map = activeGameMap(state);
+  const kind: SabotageKind = state.sabotageKind ?? 'lights';
+  if (!nearSabotageStation(player.position, map, kind)) return false;
+  state.sabotageActive = false;
+  state.sabotageKind = null;
+  state.sabotageEndsAt = 0;
+  state.sabotageCooldownEndsAt = now + SABOTAGE_COOLDOWN_DURATION_MS;
+  state.message =
+    kind === 'lights'
+      ? 'Power restored. Return to your duties.'
+      : kind === 'reactor'
+        ? 'Reactor stabilized! Return to your duties.'
+        : 'Oxygen levels restored! Return to your duties.';
+  state.version += 1;
+  return true;
+}
+
+export function tickCriticalSabotage(state: GameState, now: number): boolean {
+  if (
+    state.phase !== 'playing' ||
+    !state.sabotageActive ||
+    !state.sabotageEndsAt ||
+    state.sabotageKind === 'lights' ||
+    !state.sabotageKind
+  ) {
+    return false;
+  }
+  if (now < state.sabotageEndsAt) return false;
+  const map = activeGameMap(state);
+  const station = getSabotageStation(map, state.sabotageKind);
+  state.sabotageActive = false;
+  state.sabotageKind = null;
+  state.sabotageEndsAt = 0;
+  state.winner = 'impostor';
+  state.phase = 'ended';
+  state.message = `${station.label} was not resolved in time — Impostors win!`;
+  state.version += 1;
+  return true;
+}
+
 export function nearSecurityTerminal(pos: Vec2, map: GameMap = STATION_MAP): boolean {
   const term = map.securityTerminal;
   if (!term) return false;
@@ -534,6 +638,12 @@ export function startMeeting(
   for (const member of Object.values(state.players)) {
     member.ventId = null;
     member.ventExpiresAt = 0;
+  }
+  if (state.sabotageActive && state.sabotageKind && state.sabotageKind !== 'lights') {
+    state.sabotageActive = false;
+    state.sabotageKind = null;
+    state.sabotageEndsAt = 0;
+    state.sabotageCooldownEndsAt = now + SABOTAGE_COOLDOWN_DURATION_MS;
   }
   state.phase = 'meeting';
   state.meeting = {

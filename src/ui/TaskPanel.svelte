@@ -235,6 +235,14 @@
   let commsProgress = $state(0);
   let commsTimer: number | undefined;
 
+  // 15. CRITICAL SABOTAGE: REACTOR HANDPRINT HOLD & O2 5-DIGIT KEYPAD
+  let reactorHoldPct = $state(0);
+  let reactorHolding = $state(false);
+  let reactorTimer: number | undefined;
+
+  const o2SecretCode = Array.from({ length: 5 }, () => String(randInt(0, 9))).join('');
+  let o2EnteredCode = $state('');
+
   // SHARED STATUS
   let errorMsg = $state('');
   let completedFlash = $state(false);
@@ -258,6 +266,7 @@
     if (chuteTimer !== undefined) window.clearInterval(chuteTimer);
     if (fuelTimer !== undefined) window.clearInterval(fuelTimer);
     if (commsTimer !== undefined) window.clearInterval(commsTimer);
+    if (reactorTimer !== undefined) window.clearInterval(reactorTimer);
     if (asteroidLoop !== undefined) window.cancelAnimationFrame(asteroidLoop);
     if (distLoop !== undefined) window.cancelAnimationFrame(distLoop);
     scanTimer = undefined;
@@ -266,8 +275,52 @@
     chuteTimer = undefined;
     fuelTimer = undefined;
     commsTimer = undefined;
+    reactorTimer = undefined;
     asteroidLoop = undefined;
     distLoop = undefined;
+  }
+
+  function startReactorHold() {
+    if (completedFlash || reactorTimer !== undefined) return;
+    reactorHolding = true;
+    errorMsg = '';
+    playUiTone(380, 0.08);
+    const startPct = reactorHoldPct;
+    const startedAt = performance.now();
+    const durationMs = 1750;
+    reactorTimer = window.setInterval(() => {
+      const elapsed = performance.now() - startedAt;
+      reactorHoldPct = Math.min(100, startPct + (elapsed / durationMs) * 100);
+      if (reactorHoldPct >= 100) {
+        stopReactorHold();
+        finish();
+      }
+    }, 30);
+  }
+
+  function stopReactorHold() {
+    reactorHolding = false;
+    if (reactorTimer !== undefined) window.clearInterval(reactorTimer);
+    reactorTimer = undefined;
+  }
+
+  function pressO2Digit(digit: string) {
+    if (completedFlash) return;
+    if (o2EnteredCode.length >= 5) return;
+    o2EnteredCode += digit;
+    errorMsg = '';
+    playUiTone(520 + Number(digit) * 32, 0.06);
+    if (o2EnteredCode.length === 5) {
+      if (o2EnteredCode === o2SecretCode) {
+        finish();
+      } else {
+        errorMsg = `Incorrect code (${o2EnteredCode}) — check sticky note ${o2SecretCode}.`;
+        playUiTone(200, 0.14);
+        window.setTimeout(() => {
+          o2EnteredCode = '';
+        }, 320);
+      }
+    }
   }
 
   // --- WIRES HELPERS ---
@@ -780,14 +833,80 @@
     <header class="task-header">
       <div>
         <span class="task-eyebrow">
-          {task.type === 'lights-sabotage' ? 'Emergency Sabotage Fix · Electrical' : `Station Console · ${task.room}`}
+          {task.type === 'lights-sabotage' || task.type === 'reactor-sabotage' || task.type === 'o2-sabotage'
+            ? `Emergency Sabotage Fix · ${task.room}`
+            : `Station Console · ${task.room}`}
         </span>
         <h2 id="task-title">{task.name}</h2>
       </div>
       <button type="button" class="task-close-icon" aria-label="Close task" onclick={onClose}>×</button>
     </header>
 
-    {#if task.type === 'lights-sabotage'}
+    {#if task.type === 'reactor-sabotage'}
+      <p class="task-hint">
+        Hold the biometric handprint pad to stabilize core pressure before meltdown ({Math.round(reactorHoldPct)}%).
+      </p>
+      <div class="hardware-bay reactor-bay">
+        <button
+          type="button"
+          class="handprint-pad"
+          class:holding={reactorHolding}
+          onpointerdown={startReactorHold}
+          onpointerup={stopReactorHold}
+          onpointerleave={stopReactorHold}
+          onpointercancel={stopReactorHold}
+        >
+          <svg viewBox="0 0 80 88" class="handprint-svg" aria-hidden="true">
+            <rect x="20" y="34" width="40" height="40" rx="14" fill="currentColor" opacity="0.22" />
+            <rect x="14" y="20" width="9" height="26" rx="4.5" fill="currentColor" />
+            <rect x="26" y="10" width="9" height="32" rx="4.5" fill="currentColor" />
+            <rect x="38" y="8" width="9" height="34" rx="4.5" fill="currentColor" />
+            <rect x="50" y="14" width="9" height="28" rx="4.5" fill="currentColor" />
+            <rect x="60" y="42" width="12" height="9" rx="4.5" transform="rotate(-28 60 42)" fill="currentColor" />
+          </svg>
+          <span>{reactorHolding ? 'STABILIZING…' : 'HOLD HANDPRINT'}</span>
+        </button>
+        <div class="reactor-readout">
+          <div class="reactor-waves" class:active={reactorHolding}>
+            <span></span><span></span><span></span><span></span><span></span>
+          </div>
+          <div class="task-meter compact"><i style={`--progress:${reactorHoldPct}%`}></i></div>
+          <small class="mono-hi">{Math.round(reactorHoldPct)}% CORE STABLE</small>
+        </div>
+      </div>
+
+    {:else if task.type === 'o2-sabotage'}
+      <p class="task-hint">
+        Enter Today's Code from the sticky note into the O2 keypad to restore life support.
+      </p>
+      <div class="hardware-bay o2-keypad-bay">
+        <div class="o2-sticky">
+          <span>TODAY'S CODE</span>
+          <strong>{o2SecretCode}</strong>
+        </div>
+        <div class="o2-keypad-console">
+          <div class="o2-lcd" aria-live="polite">
+            {o2EnteredCode.padEnd(5, '_').split('').join(' ')}
+          </div>
+          <div class="o2-numpad">
+            {#each ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'C', '0', '⌫'] as key (key)}
+              <button
+                type="button"
+                class="o2-key"
+                onclick={() => {
+                  if (key === 'C') o2EnteredCode = '';
+                  else if (key === '⌫') o2EnteredCode = o2EnteredCode.slice(0, -1);
+                  else pressO2Digit(key);
+                }}
+              >
+                {key}
+              </button>
+            {/each}
+          </div>
+        </div>
+      </div>
+
+    {:else if task.type === 'lights-sabotage'}
       <p class="task-hint">
         Restore station illumination: flip all 5 breaker switches <strong class="mono-hi">ON</strong> ({breakersLitCount}/5 energized).
       </p>
@@ -2298,5 +2417,132 @@
   .close-task:hover {
     color: var(--text-strong);
     border-color: var(--text-strong);
+  }
+  .reactor-bay {
+    display: grid;
+    grid-template-columns: 150px 1fr;
+    gap: 14px;
+    align-items: center;
+    background: #101820;
+  }
+  .handprint-pad {
+    min-height: 136px;
+    border-radius: 12px;
+    border: 2px solid #ef4444;
+    background: rgba(127, 29, 29, 0.25);
+    color: #fca5a5;
+    display: grid;
+    place-items: center;
+    gap: 6px;
+    padding: 10px;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 700;
+    touch-action: none;
+    user-select: none;
+  }
+  .handprint-pad.holding {
+    border-color: #34d399;
+    background: rgba(6, 95, 70, 0.42);
+    color: #6ee7b7;
+  }
+  .handprint-svg {
+    width: 58px;
+    height: 64px;
+  }
+  .reactor-readout {
+    display: grid;
+    gap: 10px;
+  }
+  .reactor-waves {
+    height: 44px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: #081016;
+    border: 1px solid var(--line);
+  }
+  .reactor-waves span {
+    flex: 1;
+    height: 28%;
+    border-radius: 3px;
+    background: #ef4444;
+    transition: height 150ms ease, background-color 150ms ease;
+  }
+  .reactor-waves.active span {
+    background: #34d399;
+    height: 82%;
+  }
+  .o2-keypad-bay {
+    display: grid;
+    grid-template-columns: 128px 1fr;
+    gap: 14px;
+    align-items: start;
+    background: #121a21;
+  }
+  .o2-sticky {
+    padding: 12px 10px;
+    border-radius: 4px 4px 12px 4px;
+    background: #fef08a;
+    color: #1e293b;
+    display: grid;
+    gap: 4px;
+    transform: rotate(-3deg);
+    box-shadow: 0 8px 18px rgba(0, 0, 0, 0.35);
+    font-family: var(--mono);
+  }
+  .o2-sticky span {
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: 0.05em;
+  }
+  .o2-sticky strong {
+    font-size: 20px;
+    font-weight: 800;
+    letter-spacing: 0.14em;
+  }
+  .o2-keypad-console {
+    display: grid;
+    gap: 8px;
+  }
+  .o2-lcd {
+    padding: 8px 12px;
+    border-radius: 7px;
+    background: #071214;
+    border: 1px solid #1e3a42;
+    color: #34d399;
+    font-family: var(--mono);
+    font-size: 18px;
+    font-weight: 700;
+    text-align: center;
+    letter-spacing: 0.14em;
+  }
+  .o2-numpad {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+  }
+  .o2-key {
+    min-height: 40px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: var(--surface-alt);
+    color: var(--text-strong);
+    font-family: var(--mono);
+    font-size: 15px;
+    font-weight: 700;
+  }
+  .o2-key:hover {
+    border-color: var(--acid);
+    color: var(--acid);
+  }
+  @media (max-width: 480px) {
+    .reactor-bay,
+    .o2-keypad-bay {
+      grid-template-columns: 1fr;
+    }
   }
 </style>

@@ -39,11 +39,12 @@
   import {
     nearAdminTable,
     nearEmergencyButton,
-    nearPowerSwitch,
+    nearSabotageStation,
     nearSecurityTerminal,
   } from '../game/rules';
   import {
     getMapById,
+    getSabotageStation,
     lineVisible,
     nearCustomizeLaptop,
     roomNameById,
@@ -70,6 +71,7 @@
     GameState,
     KillEvent,
     Role,
+    SabotageKind,
   } from '../game/types';
   import { attachDiscovery, type PublicListing } from '../net/discovery';
   import { getSoundVolume, playUiTone, setSoundMuted, setSoundVolume } from './sound';
@@ -81,14 +83,17 @@
     type AppPreferences,
   } from './themes';
   import {
+    loadCareerStats,
     loadProgression,
     loadSavedColor,
     loadSavedCosmetics,
     loadSavedName,
+    recordCareerMatch,
     savePlayerColor,
     savePlayerCosmetics,
     savePlayerName,
     saveProgression,
+    type CareerStats,
   } from './profile';
 
   interface ChatLine {
@@ -162,6 +167,10 @@
   let lastSeenKillId = $state('');
   let matchRewardBanner = $state<MatchRewardSummary | null>(null);
   let rewardedMatchId = $state('');
+  let careerStats = $state<CareerStats>(loadCareerStats());
+  let sabotageMenuOpen = $state(false);
+  let spectateTargetId = $state<string | null>(null);
+  let nowTickMs = $state(Date.now());
   let demoFxMenuOpen = $state(false);
   let demoEndPreview = $state<{ winner: 'crew' | 'impostor'; ownRole: 'crew' | 'impostor' } | null>(null);
   let demoMeetingPreview = $state<Extract<ServerMessage, { type: 'snapshot' }>['meeting'] | null>(null);
@@ -183,14 +192,31 @@
   );
   const activeRoleReveal = $derived(roleRevealPreview ?? (autoRoleReveal ? ownRole : null));
 
-  const LIGHTS_SABOTAGE_TASK: TaskPoint = $derived({
-    id: 'electrical-lights-sabotage',
-    name: 'Fix Lights',
-    room: activeMap.powerSwitch.room,
-    type: 'lights-sabotage',
-    x: activeMap.powerSwitch.x,
-    y: activeMap.powerSwitch.y,
-  });
+  function sabotageTaskFor(map: ReturnType<typeof getMapById>, kind: SabotageKind): TaskPoint {
+    const station = getSabotageStation(map, kind);
+    return {
+      id:
+        kind === 'lights'
+          ? 'electrical-lights-sabotage'
+          : kind === 'reactor'
+            ? 'sabotage-reactor-fix'
+            : 'sabotage-o2-fix',
+      name: station.actionLabel,
+      room: roomNameById(map, station.room),
+      type:
+        kind === 'lights'
+          ? 'lights-sabotage'
+          : kind === 'reactor'
+            ? 'reactor-sabotage'
+            : 'o2-sabotage',
+      x: station.x,
+      y: station.y,
+    };
+  }
+
+  const ACTIVE_SABOTAGE_TASK: TaskPoint = $derived(
+    sabotageTaskFor(activeMap, (gameSnapshot?.sabotageKind ?? 'lights') as SabotageKind),
+  );
 
   const peerLastSeen = new SvelteMap<string, number>();
   const peerJoinedAt = new SvelteMap<string, number>();
@@ -412,7 +438,8 @@
           minimapOpen ||
           taskOpen ||
           activeMonitor ||
-          lobbyChatOpen
+          lobbyChatOpen ||
+          sabotageMenuOpen
         ) {
           settingsOpen = false;
           customizeOpen = false;
@@ -420,6 +447,7 @@
           minimapOpen = false;
           taskOpen = null;
           lobbyChatOpen = false;
+          sabotageMenuOpen = false;
           if (activeMonitor) closeMonitor();
         } else if (isFullscreen && !document.fullscreenElement) {
           isFullscreen = false;
@@ -482,6 +510,15 @@
 
   $effect(() => {
     if (name.trim()) savePlayerName(name);
+  });
+
+  $effect(() => {
+    if (!gameSnapshot?.sabotageActive || !gameSnapshot.sabotageEndsAt) return;
+    nowTickMs = Date.now();
+    const timer = window.setInterval(() => {
+      nowTickMs = Date.now();
+    }, 250);
+    return () => window.clearInterval(timer);
   });
 
   function seedPeerTimestamps(roster: LobbyPlayer[]) {
@@ -801,6 +838,11 @@
         minimapOpen = false;
         activeMonitor = null;
         demoFxMenuOpen = false;
+        sabotageMenuOpen = false;
+        spectateTargetId = null;
+      }
+      if (next.sabotageActive) {
+        sabotageMenuOpen = false;
       }
       if (!next.meeting || next.meeting.phase === 'discussion') {
         myVoteChoice = null;
@@ -816,6 +858,13 @@
         });
         matchRewardBanner = reward;
         progression = saveProgression(applyMatchRewards(progression, reward));
+        const selfInEnded = next.players.find((p) => p.id === next.selfId);
+        careerStats = recordCareerMatch({
+          didWin,
+          role: ownRole,
+          tasksCompleted: next.ownCompletedTasks.length,
+          survived: Boolean(selfInEnded?.alive),
+        });
       }
     } else if (message.type === 'host-transfer' && !isHost) {
       if (String(message.newHostId) !== me) return;
@@ -871,6 +920,8 @@
     lastSeenKillId = '';
     matchRewardBanner = null;
     demoFxMenuOpen = false;
+    sabotageMenuOpen = false;
+    spectateTargetId = null;
     demoEndPreview = null;
     demoMeetingPreview = null;
   }
@@ -1163,9 +1214,14 @@
     return Boolean(self && self.alive && nearEmergencyButton({ x: self.x, y: self.y }, activeMap));
   }
 
-  function atPowerPanel(): boolean {
+  function atSabotagePanel(): boolean {
     const self = myPlayer();
-    return Boolean(self && self.alive && nearPowerSwitch({ x: self.x, y: self.y }, activeMap));
+    if (!self || !self.alive || !gameSnapshot?.sabotageActive) return false;
+    return nearSabotageStation(
+      { x: self.x, y: self.y },
+      activeMap,
+      (gameSnapshot.sabotageKind ?? 'lights') as SabotageKind,
+    );
   }
 
   function atSecurityCams(): boolean {
@@ -1215,9 +1271,9 @@
         return;
       }
     }
-    if (alive && ownRole === 'crew' && gameSnapshot.sabotageActive && atPowerPanel()) {
+    if (alive && ownRole === 'crew' && gameSnapshot.sabotageActive && atSabotagePanel()) {
       move(0, 0);
-      taskOpen = LIGHTS_SABOTAGE_TASK;
+      taskOpen = ACTIVE_SABOTAGE_TASK;
       return;
     }
     const taskCandidate = ownRole === 'crew' ? nearbyTask() : null;
@@ -1652,9 +1708,11 @@
         killerId: perspective === 'killer' ? selfInfo.id : botInfo.id,
         killerName: perspective === 'killer' ? selfInfo.name : botInfo.name,
         killerColor: perspective === 'killer' ? selfInfo.color : botInfo.color,
+        killerCosmetics: perspective === 'killer' ? selfInfo.cosmetics : botInfo.cosmetics,
         victimId: perspective === 'victim' ? selfInfo.id : botInfo.id,
         victimName: perspective === 'victim' ? selfInfo.name : botInfo.name,
         victimColor: perspective === 'victim' ? selfInfo.color : botInfo.color,
+        victimCosmetics: perspective === 'victim' ? selfInfo.cosmetics : botInfo.cosmetics,
         at: Date.now(),
       },
     };
@@ -1714,14 +1772,23 @@
       atEmergencyTable() &&
       !gameSnapshot.sabotageActive &&
       gameSnapshot.emergencyUsesLeft > 0}
-    {@const canUsePowerSwitch =
-      selfAlive && ownRole === 'crew' && gameSnapshot.sabotageActive && atPowerPanel()}
+    {@const canUseSabotageFix =
+      selfAlive && ownRole === 'crew' && gameSnapshot.sabotageActive && atSabotagePanel()}
     {@const canUseCams = atSecurityCams()}
     {@const canUseAdmin = atAdminTable()}
     {@const canUseGeneral =
-      Boolean(canUsePowerSwitch || nearTaskStation || canUseCams || canUseAdmin)}
+      Boolean(canUseSabotageFix || nearTaskStation || canUseCams || canUseAdmin)}
     {@const myTaskList = activeMap.tasks.filter((t) => assignedTasks.includes(t.id))}
+    {@const activeSabotageKind = (gameSnapshot.sabotageKind ?? 'lights') as SabotageKind}
+    {@const activeSabotageStation = getSabotageStation(activeMap, activeSabotageKind)}
+    {@const activeSabotageRoom = roomNameById(activeMap, activeSabotageStation.room)}
+    {@const sabotageEndsLeftSec = gameSnapshot.sabotageEndsAt
+      ? Math.max(0, Math.ceil((gameSnapshot.sabotageEndsAt - nowTickMs) / 1000))
+      : 0}
+    {@const reactorStationInfo = getSabotageStation(activeMap, 'reactor')}
+    {@const o2StationInfo = getSabotageStation(activeMap, 'o2')}
     {@const powerRoomName = roomNameById(activeMap, activeMap.powerSwitch.room)}
+    {@const livingTargets = gameSnapshot.players.filter((p) => p.alive)}
     {@const isDropshipLobby = gameSnapshot.phase === 'lobby'}
     {@const nearLaptopNow = isDropshipLobby && selfActor ? nearCustomizeLaptop({ x: selfActor.x, y: selfActor.y }) : false}
     {@const totalSegments = Math.max(4, Math.min(12, gameSnapshot.tasksTotal || 8))}
@@ -1823,10 +1890,12 @@
             completedTasks: localCompleted,
             allies,
             sabotageActive: gameSnapshot.sabotageActive,
+            sabotageKind: gameSnapshot.sabotageKind ?? null,
             isImpostor: ownRole === 'impostor',
             ventId: gameSnapshot.ventId,
             ventTimeLeftMs: gameSnapshot.ventTimeLeftMs,
             camsActive: Boolean(gameSnapshot.camsActive),
+            spectateId: !selfAlive ? spectateTargetId : null,
             inputDisabled: Boolean(
               taskOpen ||
                 minimapOpen ||
@@ -1902,7 +1971,7 @@
               <div class="tasks-body">
                 {#if ownRole === 'impostor'}
                   <p class="impostor-brief">
-                    Sabotage lights in {powerRoomName}, travel vents with E, and eliminate crewmates.
+                    Trigger Lights, Reactor, or O2 sabotages, travel vents with V/E, and eliminate crewmates.
                   </p>
                 {:else}
                   {#each myTaskList as taskItem (taskItem.id)}
@@ -1917,7 +1986,7 @@
                 {#if !selfAlive}
                   <p class="impostor-brief">
                     {ownRole === 'crew'
-                      ? 'Eliminated — complete remaining tasks as a ghost. Chat and voting disabled.'
+                      ? 'Eliminated — complete remaining tasks or haunt crewmates. Chat and voting disabled.'
                       : 'Eliminated — spectating match. Chat and voting disabled.'}
                   </p>
                 {/if}
@@ -1927,8 +1996,16 @@
         {/if}
 
         {#if gameSnapshot.sabotageActive && gameSnapshot.phase === 'playing'}
-          <div class="alert-banner">
-            Lights sabotaged · Restore power in {powerRoomName}
+          <div
+            class="alert-banner"
+            class:critical={activeSabotageKind !== 'lights'}
+            role="status"
+          >
+            {#if activeSabotageKind === 'lights'}
+              Lights sabotaged · Restore power in {activeSabotageRoom}
+            {:else}
+              {activeSabotageStation.label} in {sabotageEndsLeftSec}s · {activeSabotageStation.actionLabel} in {activeSabotageRoom}!
+            {/if}
           </div>
         {:else if gameSnapshot.phase === 'playing' && currentInsideVent}
           <div class="alert-banner vent">
@@ -2006,9 +2083,9 @@
                 disabled={!canUseGeneral}
                 onclick={() => {
                   triggerTouchHaptic(10);
-                  if (canUsePowerSwitch) {
+                  if (canUseSabotageFix) {
                     move(0, 0);
-                    taskOpen = LIGHTS_SABOTAGE_TASK;
+                    taskOpen = ACTIVE_SABOTAGE_TASK;
                   } else if (nearTaskStation) {
                     move(0, 0);
                     taskOpen = nearTaskStation;
@@ -2020,7 +2097,7 @@
                   <path d="M14.7 6.3a4 4 0 0 0-5.4 5.4l-5.6 5.6a1.5 1.5 0 0 0 2.1 2.1l5.6-5.6a4 4 0 0 0 5.4-5.4l-2.3 2.3-2.1-2.1 2.3-2.3z" />
                 </svg>
                 <span>
-                  {canUsePowerSwitch
+                  {canUseSabotageFix
                     ? 'Fix'
                     : nearTaskStation
                       ? 'Use'
@@ -2062,13 +2139,52 @@
                 </button>
               {/if}
 
-              {#if gameSettings.visionSabotage}
+              <div class="sabotage-btn-wrap">
+                {#if sabotageMenuOpen && !gameSnapshot.sabotageActive && sabotageSec === 0}
+                  <div class="sabotage-picker" role="menu" aria-label="Sabotage systems">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={!gameSettings.visionSabotage}
+                      onclick={() => {
+                        sabotageMenuOpen = false;
+                        sendAction('sabotage', { target: 'lights' });
+                      }}
+                    >
+                      <strong>Lights</strong>
+                      <small>{gameSettings.visionSabotage ? powerRoomName : 'Disabled'}</small>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onclick={() => {
+                        sabotageMenuOpen = false;
+                        sendAction('sabotage', { target: 'reactor' });
+                      }}
+                    >
+                      <strong>{reactorStationInfo.label}</strong>
+                      <small>{roomNameById(activeMap, reactorStationInfo.room)}</small>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onclick={() => {
+                        sabotageMenuOpen = false;
+                        sendAction('sabotage', { target: 'o2' });
+                      }}
+                    >
+                      <strong>O2 Depletion</strong>
+                      <small>{roomNameById(activeMap, o2StationInfo.room)}</small>
+                    </button>
+                  </div>
+                {/if}
                 <button
                   type="button"
                   class="hud-btn sabotage-btn"
                   class:is-ready={!gameSnapshot.sabotageActive && sabotageSec === 0}
                   disabled={gameSnapshot.sabotageActive || sabotageSec > 0}
-                  onclick={() => sendAction('sabotage')}
+                  aria-expanded={sabotageMenuOpen}
+                  onclick={() => (sabotageMenuOpen = !sabotageMenuOpen)}
                 >
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
                     <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
@@ -2078,7 +2194,7 @@
                     <span class="hud-cooldown">{sabotageSec}</span>
                   {/if}
                 </button>
-              {/if}
+              </div>
 
               <button
                 type="button"
@@ -2154,8 +2270,14 @@
               <button onclick={() => triggerDemoKillFx('victim')}>
                 Kill: As Victim
               </button>
-              <button onclick={() => { demoFxMenuOpen = false; taskOpen = LIGHTS_SABOTAGE_TASK; }}>
+              <button onclick={() => { demoFxMenuOpen = false; taskOpen = sabotageTaskFor(activeMap, 'lights'); }}>
                 Lights Sabotage Task
+              </button>
+              <button onclick={() => { demoFxMenuOpen = false; taskOpen = sabotageTaskFor(activeMap, 'reactor'); }}>
+                Reactor Hold Task
+              </button>
+              <button onclick={() => { demoFxMenuOpen = false; taskOpen = sabotageTaskFor(activeMap, 'o2'); }}>
+                O2 Keypad Task
               </button>
               <button onclick={() => triggerDemoEjectionFx(true)}>
                 Ejection Reveal
@@ -2174,6 +2296,29 @@
               </button>
             </div>
           </aside>
+        {/if}
+
+        {#if !selfAlive && gameSnapshot.phase === 'playing'}
+          <div class="ghost-haunt-bar" role="group" aria-label="Ghost haunt camera target">
+            <span class="haunt-label">Haunt</span>
+            <button
+              type="button"
+              class:active={spectateTargetId === null}
+              onclick={() => (spectateTargetId = null)}
+            >
+              Free Roam
+            </button>
+            {#each livingTargets as target (target.id)}
+              <button
+                type="button"
+                class:active={spectateTargetId === target.id}
+                onclick={() => (spectateTargetId = target.id)}
+              >
+                <i style={`background:${target.color}`}></i>
+                {target.name}
+              </button>
+            {/each}
+          </div>
         {/if}
 
         {#if activeRoleReveal}
@@ -2271,7 +2416,11 @@
           playerColor={selfActor?.color ?? color}
           onClose={() => (taskOpen = null)}
           onComplete={(taskId) => {
-            if (taskId === 'electrical-lights-sabotage') {
+            if (
+              taskId === 'electrical-lights-sabotage' ||
+              taskId === 'sabotage-reactor-fix' ||
+              taskId === 'sabotage-o2-fix'
+            ) {
               if (gameSnapshot?.sabotageActive) sendAction('restore');
             } else {
               sendAction('task', { taskId });
@@ -2288,6 +2437,7 @@
           {assignedTasks}
           completedTasks={localCompleted}
           sabotageActive={gameSnapshot.sabotageActive}
+          sabotageKind={gameSnapshot.sabotageKind ?? null}
           isImpostor={ownRole === 'impostor'}
           onClose={() => (minimapOpen = false)}
         />
@@ -2320,6 +2470,7 @@
       {color}
       {cosmetics}
       {progression}
+      {careerStats}
       {status}
       {publicLobbies}
       {isFullscreen}

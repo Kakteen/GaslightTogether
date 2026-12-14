@@ -1,5 +1,5 @@
 import { isValidCosmeticLoadout } from '../game/cosmetics';
-import { isMapId } from '../game/map';
+import { isMapId, isSabotageKind } from '../game/map';
 import type {
   ChatChannel,
   CosmeticLoadout,
@@ -9,6 +9,7 @@ import type {
   MapId,
   MeetingOutcome,
   Role,
+  SabotageKind,
   Vec2,
 } from '../game/types';
 
@@ -83,6 +84,8 @@ export type ServerMessage =
       killCooldownMs: number;
       sabotageCooldownMs: number;
       sabotageActive: boolean;
+      sabotageKind?: SabotageKind | null;
+      sabotageEndsAt?: number;
       ventId: string | null;
       ventTimeLeftMs: number;
       meeting: MeetingView | null;
@@ -377,6 +380,8 @@ export function isServerMessage(value: unknown): value is ServerMessage {
         isFinite(m.killCooldownMs) &&
         isFinite(m.sabotageCooldownMs) &&
         typeof m.sabotageActive === 'boolean' &&
+        (m.sabotageKind === undefined || m.sabotageKind === null || isSabotageKind(m.sabotageKind)) &&
+        (m.sabotageEndsAt === undefined || isFinite(m.sabotageEndsAt)) &&
         (m.ventId === null || isString(m.ventId)) &&
         isFinite(m.ventTimeLeftMs) &&
         validMeeting &&

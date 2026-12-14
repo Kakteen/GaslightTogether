@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import type { KillEvent } from '../game/types';
+  import CrewAvatar from './CrewAvatar.svelte';
   import { playKillSting } from './sound';
 
   let {
@@ -19,7 +20,7 @@
 
   onMount(() => {
     playKillSting();
-    doneTimer = window.setTimeout(onDone, reducedMotion ? 1150 : 1950);
+    doneTimer = window.setTimeout(onDone, reducedMotion ? 1150 : 2050);
   });
 
   onDestroy(() => {
@@ -42,59 +43,48 @@
       <div class="slash-flash" aria-hidden="true"></div>
     {/if}
 
-    <svg viewBox="0 0 440 200" class="kill-svg" aria-hidden="true">
-      <defs>
-        <radialGradient id="crimsonAura" cx="50%" cy="50%" r="55%">
-          <stop offset="0%" stop-color="#ef4444" stop-opacity="0.55" />
-          <stop offset="100%" stop-color="#090305" stop-opacity="0" />
-        </radialGradient>
-      </defs>
+    <div class="duel-arena" aria-hidden="true">
+      <div class="crimson-aura"></div>
 
-      <rect x="0" y="0" width="440" height="200" fill="url(#crimsonAura)" />
-      <line x1="20" y1="158" x2="420" y2="158" stroke="#ef4444" stroke-width="2" opacity="0.35" />
+      <div class="actor-slot killer-lunge">
+        <CrewAvatar
+          color={killEvent.killerColor}
+          cosmetics={killEvent.killerCosmetics}
+          alive={true}
+          size={86}
+          ally={true}
+        />
+      </div>
 
-      <g class="killer-actor" transform="translate(122, 74)">
-        <rect x="-24" y="16" width="14" height="34" rx="6" fill={killEvent.killerColor} opacity="0.78" stroke="#0b1014" stroke-width="3" />
-        <rect x="-8" y="46" width="15" height="20" rx="5" fill={killEvent.killerColor} stroke="#0b1014" stroke-width="3" />
-        <rect x="13" y="46" width="15" height="20" rx="5" fill={killEvent.killerColor} stroke="#0b1014" stroke-width="3" />
-        <rect x="-13" y="0" width="46" height="54" rx="21" fill={killEvent.killerColor} stroke="#0b1014" stroke-width="3.5" />
-        <rect x="6" y="11" width="30" height="16" rx="8" fill="#bae6fd" stroke="#0b1014" stroke-width="3" />
-        <circle cx="24" cy="19" r="3.5" fill="#ef4444" />
-        <polygon points="34,26 88,16 40,38" fill="#e2e8f0" stroke="#0f172a" stroke-width="2.5" />
-      </g>
+      <svg class="slash-overlay" viewBox="0 0 260 150">
+        <path
+          class="slash-arc outer"
+          d="M 52 24 Q 134 70 218 122"
+          fill="none"
+          stroke="#ef4444"
+          stroke-width="14"
+          stroke-linecap="round"
+          opacity="0.72"
+        />
+        <path
+          class="slash-arc inner"
+          d="M 56 20 Q 134 66 216 118"
+          fill="none"
+          stroke="#fef2f2"
+          stroke-width="5.5"
+          stroke-linecap="round"
+        />
+      </svg>
 
-      <g class="victim-bottom" transform="translate(274, 108)">
-        <rect x="-20" y="14" width="14" height="20" rx="5" fill={killEvent.victimColor} stroke="#0b1014" stroke-width="3" />
-        <rect x="3" y="14" width="14" height="20" rx="5" fill={killEvent.victimColor} stroke="#0b1014" stroke-width="3" />
-        <ellipse cx="-2" cy="8" rx="22" ry="12" fill={killEvent.victimColor} stroke="#0b1014" stroke-width="3" />
-        <rect x="-5" y="-12" width="7" height="20" rx="3" fill="#f8fafc" stroke="#0b1014" stroke-width="2" />
-        <circle cx="-6" cy="-12" r="4.5" fill="#f8fafc" stroke="#0b1014" stroke-width="2" />
-        <circle cx="3" cy="-12" r="4.5" fill="#f8fafc" stroke="#0b1014" stroke-width="2" />
-      </g>
-
-      <g class="victim-top" transform="translate(292, 66)">
-        <rect x="-12" y="2" width="42" height="32" rx="16" fill={killEvent.victimColor} stroke="#0b1014" stroke-width="3" />
-        <rect x="4" y="10" width="26" height="14" rx="7" fill="#bae6fd" stroke="#0b1014" stroke-width="2.5" />
-      </g>
-
-      <path
-        class="slash-arc"
-        d="M 185 48 Q 258 88 338 142"
-        fill="none"
-        stroke="#fef2f2"
-        stroke-width="6"
-        stroke-linecap="round"
-      />
-      <path
-        class="slash-arc red"
-        d="M 180 54 Q 255 96 342 148"
-        fill="none"
-        stroke="#ef4444"
-        stroke-width="11"
-        stroke-linecap="round"
-        opacity="0.72"
-      />
-    </svg>
+      <div class="actor-slot victim-knock">
+        <CrewAvatar
+          color={killEvent.victimColor}
+          cosmetics={killEvent.victimCosmetics}
+          alive={true}
+          size={80}
+        />
+      </div>
+    </div>
 
     <div class="kill-caption">
       <span class="kill-eyebrow">
@@ -116,7 +106,7 @@
     position: absolute;
     inset: 0;
     z-index: 22;
-    background: rgba(12, 3, 5, 0.94);
+    background: rgba(11, 3, 5, 0.95);
     display: grid;
     place-items: center;
     padding: 20px;
@@ -148,7 +138,7 @@
     width: min(100%, 540px);
     display: grid;
     justify-items: center;
-    gap: 12px;
+    gap: 14px;
     text-align: center;
   }
   .slash-flash {
@@ -159,20 +149,43 @@
     pointer-events: none;
     animation: crimson-flash 450ms ease-out;
   }
-  .kill-svg {
-    width: min(100%, 460px);
-    height: auto;
-    overflow: visible;
+  .duel-arena {
+    position: relative;
+    width: min(100%, 380px);
+    height: 164px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 36px;
   }
-  .killer-actor {
+  .crimson-aura {
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(circle at 50% 54%, rgba(239, 68, 68, 0.42) 0%, transparent 70%);
+    pointer-events: none;
+  }
+  .actor-slot {
+    position: relative;
+    z-index: 2;
+    filter: drop-shadow(0 12px 18px rgba(0, 0, 0, 0.65));
+  }
+  .killer-lunge {
     animation: killer-lunge 520ms cubic-bezier(0.2, 1.15, 0.3, 1) forwards;
   }
-  .victim-top {
-    animation: victim-knock 620ms cubic-bezier(0.2, 1, 0.3, 1) forwards;
+  .victim-knock {
+    animation: victim-knock 640ms cubic-bezier(0.2, 1, 0.3, 1) forwards;
+  }
+  .slash-overlay {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 3;
+    pointer-events: none;
   }
   .slash-arc {
-    stroke-dasharray: 240;
-    stroke-dashoffset: 240;
+    stroke-dasharray: 280;
+    stroke-dashoffset: 280;
     animation: slash-draw 380ms 120ms ease-out forwards;
   }
   .kill-caption {
@@ -194,8 +207,8 @@
     text-shadow: 0 4px 20px rgba(239, 68, 68, 0.55);
   }
   .kill-skip-btn {
-    min-height: 38px;
-    padding: 0 18px;
+    min-height: 40px;
+    padding: 0 20px;
     border: 1px solid rgba(239, 68, 68, 0.5);
     border-radius: 9px;
     background: rgba(44, 10, 14, 0.86);
@@ -216,14 +229,14 @@
     100% { opacity: 0; }
   }
   @keyframes killer-lunge {
-    0% { transform: translate(72px, 74px) scale(0.95); }
-    55% { transform: translate(152px, 74px) scale(1.06); }
-    100% { transform: translate(134px, 74px) scale(1); }
+    0% { transform: translateX(-38px) scale(0.92); }
+    55% { transform: translateX(48px) scale(1.08); }
+    100% { transform: translateX(22px) scale(1); }
   }
   @keyframes victim-knock {
-    0% { transform: translate(274px, 74px) rotate(0deg); }
-    40% { transform: translate(274px, 74px) rotate(0deg); }
-    100% { transform: translate(316px, 42px) rotate(32deg); opacity: 0.85; }
+    0% { transform: translate(0, 0) rotate(0deg); opacity: 1; }
+    38% { transform: translate(0, 0) rotate(0deg); opacity: 1; }
+    100% { transform: translate(26px, 14px) rotate(34deg); opacity: 0.65; }
   }
   @keyframes slash-draw {
     to { stroke-dashoffset: 0; }

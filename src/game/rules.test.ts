@@ -10,6 +10,7 @@ import {
   computeAdminRoomCounts,
   computeCameraFeeds,
   createGameState,
+  CRITICAL_SABOTAGE_MS,
   enterVent,
   exitVent,
   expireVents,
@@ -17,14 +18,17 @@ import {
   nearAdminTable,
   nearSecurityTerminal,
   resolveMeetingVotes,
+  resolveSabotage,
   resumeFromMeeting,
   startMeeting,
+  tickCriticalSabotage,
   travelVent,
+  triggerSabotage,
   visiblePlayerIds,
 } from './rules';
 import { DEFAULT_SETTINGS, PLAYER_COLORS } from './defaults';
 import { createDemoBots } from './demoBots';
-import { isTileWalkable, isWalkable, lineVisible, STATION_MAP } from './map';
+import { getSabotageStation, isTileWalkable, isWalkable, lineVisible, STATION_MAP } from './map';
 import type { PlayerState } from './types';
 
 const roster = ['a', 'b', 'c', 'd'].map((id) => ({ id, name: id.toUpperCase(), color: '#f06b55' }));
@@ -559,9 +563,113 @@ describe('Dropship lobby and 4 playable maps', () => {
         expect(canReachNear(map.adminTable.x, map.adminTable.y), `${mapId} admin`).toBe(true);
       }
 
+      expect((map.obstacles ?? []).length, `${mapId} machine obstacles`).toBeGreaterThanOrEqual(20);
       const state = createGameState('a', roster, { ...DEFAULT_SETTINGS, mapId: mapId as 'skeld' | 'mira' | 'polus' | 'airship' }, () => 0.1);
       expect(state.mapId).toBe(mapId);
     }
+
+    const polusRoomIds = MAPS.polus.rooms.map((r) => r.id);
+    expect(polusRoomIds).toEqual(
+      expect.arrayContaining(['dropship', 'security', 'electrical', 'o2', 'boiler', 'communications', 'weapons', 'storage', 'laboratory', 'office', 'admin', 'decon', 'specimens', 'courtyard']),
+    );
+    expect(MAPS.polus.obstacles?.some((o) => o.kind === 'lava-pit')).toBe(true);
+    expect(MAPS.polus.obstacles?.some((o) => o.kind === 'vitals-panel')).toBe(true);
+    expect(MAPS.polus.obstacles?.some((o) => o.kind === 'specimen-tanks')).toBe(true);
+    expect(getSabotageStation(MAPS.polus, 'reactor').room).toBe('laboratory');
   });
 });
+
+describe('multi-sabotage system and kill cosmetics', () => {
+  it('triggers reactor/o2 critical sabotages, resolves at station, and awards impostor win on expiry', () => {
+    const richRoster = roster.map((member, idx) => ({
+      ...member,
+      cosmetics: {
+        hat: idx === 0 ? 'crown' : 'chef',
+        visor: 'none',
+        skin: 'none',
+        pet: 'none',
+        nameplate: 'default',
+      },
+    }));
+    const state = createGameState(
+      'a',
+      richRoster,
+      { ...DEFAULT_SETTINGS, visionSabotage: false },
+      () => 0.1,
+      { a: 'impostor', b: 'crew', c: 'crew', d: 'crew' },
+    );
+
+    // Lights blocked when visionSabotage is false, but reactor and o2 work
+    expect(triggerSabotage(state, 'a', 'lights', 1_000)).toBe(false);
+    expect(triggerSabotage(state, 'a', 'reactor', 1_000)).toBe(true);
+    expect(state.sabotageActive).toBe(true);
+    expect(state.sabotageKind).toBe('reactor');
+    expect(state.sabotageEndsAt).toBe(1_000 + CRITICAL_SABOTAGE_MS);
+
+    // Cannot resolve from far away
+    expect(resolveSabotage(state, 'b', 2_000)).toBe(false);
+    const reactorStation = getSabotageStation(STATION_MAP, 'reactor');
+    state.players.b!.position = {
+      x: reactorStation.x * STATION_MAP.tileSize,
+      y: reactorStation.y * STATION_MAP.tileSize,
+    };
+    expect(resolveSabotage(state, 'b', 2_000)).toBe(true);
+    expect(state.sabotageActive).toBe(false);
+    expect(state.sabotageKind).toBeNull();
+    expect(state.sabotageEndsAt).toBe(0);
+
+    // Cooldown prevents immediate re-sabotage, then O2 meltdown triggers impostor win if unfixed
+    expect(triggerSabotage(state, 'a', 'o2', 5_000)).toBe(false);
+    expect(triggerSabotage(state, 'a', 'o2', 30_000)).toBe(true);
+    expect(tickCriticalSabotage(state, 30_000 + CRITICAL_SABOTAGE_MS - 1)).toBe(false);
+    expect(state.phase).toBe('playing');
+    expect(tickCriticalSabotage(state, 30_000 + CRITICAL_SABOTAGE_MS)).toBe(true);
+    expect(state.phase).toBe('ended');
+    expect(state.winner).toBe('impostor');
+  });
+
+  it('clears critical sabotage on body report while keeping lights active, and records cosmetics in KillEvent', () => {
+    const fiveRoster = ['a', 'b', 'c', 'd', 'e'].map((id, idx) => ({
+      id,
+      name: id.toUpperCase(),
+      color: '#f06b55',
+      cosmetics: {
+        hat: idx === 0 ? 'crown' : 'plant',
+        visor: 'shades',
+        skin: 'none',
+        pet: 'none',
+        nameplate: 'default',
+      },
+    }));
+    const state = createGameState('a', fiveRoster, DEFAULT_SETTINGS, () => 0.1, {
+      a: 'impostor',
+      b: 'crew',
+      c: 'crew',
+      d: 'crew',
+      e: 'crew',
+    });
+    state.players.b!.position = { ...state.players.a!.position };
+    expect(attemptKill(state, 'a', 'b', 25_000)).toBe(true);
+    expect(state.lastKill?.killerCosmetics?.hat).toBe('crown');
+    expect(state.lastKill?.victimCosmetics?.hat).toBe('plant');
+
+    // Critical reactor sabotage clears when body is reported
+    expect(triggerSabotage(state, 'a', 'reactor', 26_000)).toBe(true);
+    state.players.c!.position = { ...state.players.b!.position };
+    expect(startMeeting(state, 'c', 'body', 27_000, 'b')).toBe(true);
+    expect(state.sabotageActive).toBe(false);
+    expect(state.sabotageKind).toBeNull();
+
+    // Resume and verify lights sabotage remains active across body report
+    resumeFromMeeting(state, 35_000);
+    expect(triggerSabotage(state, 'a', 'lights', 65_000)).toBe(true);
+    state.players.c!.position = { ...state.players.d!.position };
+    state.players.a!.position = { ...state.players.d!.position };
+    expect(attemptKill(state, 'a', 'd', 66_000)).toBe(true);
+    expect(startMeeting(state, 'c', 'body', 67_000, 'd')).toBe(true);
+    expect(state.sabotageActive).toBe(true);
+    expect(state.sabotageKind).toBe('lights');
+  });
+});
+
 

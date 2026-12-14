@@ -8,6 +8,7 @@
   import { extractInviteCode } from '../net/invite';
   import CrewAvatar from './CrewAvatar.svelte';
   import NameplateBadge from './NameplateBadge.svelte';
+  import type { CareerStats } from './profile';
 
   let {
     name = $bindable('Pilot'),
@@ -15,6 +16,7 @@
     color = PLAYER_COLORS[0]!,
     cosmetics,
     progression,
+    careerStats,
     status,
     publicLobbies,
     isFullscreen,
@@ -32,6 +34,7 @@
     color: string;
     cosmetics: CosmeticLoadout;
     progression: ProgressionState;
+    careerStats: CareerStats;
     status: string;
     publicLobbies: PublicListing[];
     isFullscreen: boolean;
@@ -46,6 +49,7 @@
   } = $props();
 
   let previewMapId = $state<MapId>('skeld');
+  let showSchematicOverlay = $state(true);
   const previewMap = $derived(MAPS[previewMapId]);
   const previewOption = $derived(
     MAP_OPTIONS.find((opt) => opt.id === previewMapId) ?? MAP_OPTIONS[0]!,
@@ -54,6 +58,7 @@
   const activePods = $derived(
     activeCube ? (progression.podsByCube[activeCube.id] ?? 0) : 0,
   );
+  const totalWins = $derived(careerStats.crewWins + careerStats.impostorWins);
 
   function handleCodeInput(event: Event) {
     const raw = (event.currentTarget as HTMLInputElement).value;
@@ -191,6 +196,16 @@
         </button>
       </div>
 
+      <div class="career-strip" aria-label="Career record">
+        <span><strong>{careerStats.matchesPlayed}</strong> Matches</span>
+        <span aria-hidden="true">·</span>
+        <span><strong>{totalWins}</strong> Wins</span>
+        <span aria-hidden="true">·</span>
+        <span><strong>{careerStats.tasksCompleted}</strong> Tasks</span>
+        <span aria-hidden="true">·</span>
+        <span><strong>{careerStats.gamesSurvived}</strong> Survived</span>
+      </div>
+
       <p class="status-line" role="status">{status}</p>
     </section>
 
@@ -198,7 +213,17 @@
       <div class="panel-section">
         <div class="section-head">
           <h2>Arenas · {previewOption.name}</h2>
-          <span class="version-tag">v{CLIENT_VERSION}</span>
+          <div class="head-right">
+            <button
+              type="button"
+              class="schematic-toggle"
+              aria-pressed={showSchematicOverlay}
+              onclick={() => (showSchematicOverlay = !showSchematicOverlay)}
+            >
+              {showSchematicOverlay ? 'Hide Tasks & Vents' : 'Show Tasks & Vents'}
+            </button>
+            <span class="version-tag">v{CLIENT_VERSION}</span>
+          </div>
         </div>
 
         <div class="map-tabs" role="tablist" aria-label="Preview playable maps">
@@ -268,8 +293,75 @@
                 {room.name}
               </text>
             {/each}
+            {#each previewMap.obstacles ?? [] as obs (obs.id)}
+              {#if obs.shape === 'circle'}
+                <circle
+                  cx={obs.x}
+                  cy={obs.y}
+                  r={obs.r ?? 0.7}
+                  fill={obs.kind === 'o2-tree' ? '#16a34a' : obs.kind === 'emergency-table' ? '#64748b' : '#475569'}
+                  fill-opacity="0.58"
+                  stroke="#0b1014"
+                  stroke-width="0.14"
+                />
+              {:else}
+                <rect
+                  x={obs.x}
+                  y={obs.y}
+                  width={obs.w ?? 1.4}
+                  height={obs.h ?? 1.1}
+                  rx="0.22"
+                  fill={obs.kind === 'lava-pit'
+                    ? '#ea580c'
+                    : obs.kind === 'reactor-core'
+                      ? '#0284c7'
+                      : obs.kind === 'engine-core' || obs.kind === 'boiler-tank'
+                        ? '#d97706'
+                        : obs.kind === 'gold-crate'
+                          ? '#eab308'
+                          : '#475569'}
+                  fill-opacity={obs.kind === 'lava-pit' ? '0.68' : '0.52'}
+                  stroke="#0b1014"
+                  stroke-width="0.14"
+                />
+              {/if}
+            {/each}
+            {#if showSchematicOverlay}
+              {#each previewMap.vents as vent (vent.id)}
+                <rect
+                  x={vent.x - 0.5}
+                  y={vent.y - 0.35}
+                  width="1.0"
+                  height="0.7"
+                  rx="0.15"
+                  fill="#a78bfa"
+                  fill-opacity="0.88"
+                />
+              {/each}
+              {#each previewMap.tasks as task (task.id)}
+                <circle
+                  cx={task.x}
+                  cy={task.y}
+                  r="0.48"
+                  fill="#facc15"
+                  stroke="#0b1014"
+                  stroke-width="0.15"
+                />
+              {/each}
+              <circle
+                cx={previewMap.emergencyButton.x}
+                cy={previewMap.emergencyButton.y}
+                r="0.72"
+                fill="#ef4444"
+                stroke="#fef2f2"
+                stroke-width="0.18"
+              />
+            {/if}
           </svg>
-          <p class="map-caption">{previewOption.roomCount} rooms · {previewOption.subtitle}</p>
+          <div class="map-caption-row">
+            <p class="map-caption">{previewOption.roomCount} rooms · {previewMap.tasks.length} tasks · {previewMap.vents.length} vents</p>
+            <p class="map-sub">{previewOption.subtitle}</p>
+          </div>
         </div>
       </div>
 
@@ -458,6 +550,7 @@
     line-height: 0.98;
     letter-spacing: -0.04em;
     color: var(--text-strong);
+    text-wrap: balance;
   }
   h1 em {
     font-style: normal;
@@ -641,9 +734,23 @@
     background: var(--surface);
     color: var(--acid);
   }
+  .career-strip {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-top: 4px;
+    font-size: 12px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .career-strip strong {
+    font-family: var(--mono);
+    color: var(--text-strong);
+  }
   .status-line {
     margin: auto 0 0;
-    padding-top: 4px;
+    padding-top: 2px;
     font-size: 12.5px;
     color: var(--muted);
   }
@@ -660,8 +767,29 @@
   .section-head {
     display: flex;
     justify-content: space-between;
-    align-items: baseline;
+    align-items: center;
     gap: 12px;
+  }
+  .head-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .schematic-toggle {
+    min-height: 26px;
+    padding: 0 9px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .schematic-toggle:hover,
+  .schematic-toggle[aria-pressed='true'] {
+    border-color: var(--acid);
+    color: var(--text-strong);
   }
   .section-head h2 {
     margin: 0;
@@ -683,7 +811,7 @@
     gap: 6px;
   }
   .map-tab {
-    min-height: 32px;
+    min-height: 34px;
     padding: 0 6px;
     border: 1px solid var(--line);
     border-radius: 8px;
@@ -714,7 +842,18 @@
     height: auto;
     display: block;
   }
+  .map-caption-row {
+    display: grid;
+    gap: 2px;
+  }
   .map-caption {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+  }
+  .map-sub {
     margin: 0;
     font-size: 11.5px;
     color: var(--muted);

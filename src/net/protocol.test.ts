@@ -13,10 +13,12 @@ import {
 import { createRoomCode } from './lobby';
 import { isClientMessage, isServerMessage, type LobbyPlayer } from './protocol';
 import {
+  loadCareerStats,
   loadSavedColor,
   loadSavedName,
   PLAYER_COLOR_STORAGE_KEY,
   PLAYER_NAME_STORAGE_KEY,
+  recordCareerMatch,
   savePlayerColor,
   savePlayerName,
   type StorageLike,
@@ -146,7 +148,9 @@ describe('network message guards', () => {
         emergencyUsesLeft: 1,
         killCooldownMs: 0,
         sabotageCooldownMs: 0,
-        sabotageActive: false,
+        sabotageActive: true,
+        sabotageKind: 'reactor',
+        sabotageEndsAt: 45_000,
         ventId: 'vent-reactor-north',
         ventTimeLeftMs: 14_500,
         meeting: null,
@@ -154,6 +158,34 @@ describe('network message guards', () => {
         message: 'Inside vents',
       }),
     ).toBe(true);
+    expect(
+      isServerMessage({
+        type: 'snapshot',
+        version: 3,
+        phase: 'playing',
+        selfId: 'p1',
+        players: [],
+        bodies: [],
+        vision: 240,
+        visionScale: 1,
+        speed: 165,
+        input: { x: 0, y: 0 },
+        roomName: 'Reactor',
+        tasksDone: 0,
+        tasksTotal: 4,
+        ownCompletedTasks: [],
+        emergencyUsesLeft: 1,
+        killCooldownMs: 0,
+        sabotageCooldownMs: 0,
+        sabotageActive: true,
+        sabotageKind: 'bogus',
+        ventId: null,
+        ventTimeLeftMs: 0,
+        meeting: null,
+        winner: null,
+        message: 'Invalid sabotageKind',
+      }),
+    ).toBe(false);
     expect(isServerMessage({ type: 'unknown' })).toBe(false);
     expect(isServerMessage(null)).toBe(false);
   });
@@ -699,6 +731,84 @@ describe('MQTT binary codec, network settings, and RTT ping echo', () => {
       expect(afterPos.x).toBeGreaterThan(beforePos.x);
     }
   });
+
+  it('keeps crew vision at full scale during reactor/o2 sabotage and awards impostor win on critical timeout', async () => {
+    const { CRITICAL_SABOTAGE_MS } = await import('../game/rules');
+    const { getSabotageStation, STATION_MAP } = await import('../game/map');
+
+    const testRoster: LobbyPlayer[] = [
+      { id: 'p1', name: 'Alpha', color: '#f06b55', ready: true, host: true },
+      { id: 'p2', name: 'Beta', color: '#4cc9a5', ready: true, host: false },
+      { id: 'p3', name: 'Gamma', color: '#55b9e8', ready: true, host: false },
+      { id: 'p4', name: 'Delta', color: '#f3bd55', ready: true, host: false },
+    ];
+    const sent: Array<{ target?: string; message: import('./protocol').ServerMessage }> = [];
+    const host = new GameHost(
+      'p1',
+      () => testRoster,
+      (message, target) => sent.push({ target, message }),
+      () => DEFAULT_SETTINGS,
+    );
+    host.start(1000, { p1: 'impostor', p2: 'crew', p3: 'crew', p4: 'crew' });
+
+    sent.length = 0;
+    host.receive('p1', { type: 'action', action: 'sabotage', target: 'reactor' }, 2000);
+    const crewSnap = [...sent].reverse().find((e) => e.target === 'p2' && e.message.type === 'snapshot');
+    expect(crewSnap?.message.type === 'snapshot').toBe(true);
+    if (crewSnap?.message.type === 'snapshot') {
+      expect(crewSnap.message.sabotageActive).toBe(true);
+      expect(crewSnap.message.sabotageKind).toBe('reactor');
+      expect(crewSnap.message.sabotageEndsAt).toBe(2000 + CRITICAL_SABOTAGE_MS);
+      expect(crewSnap.message.visionScale).toBe(1);
+    }
+
+    // Resolving at Reactor station cancels critical meltdown
+    const st = host.getState()!;
+    const reactorStation = getSabotageStation(STATION_MAP, 'reactor');
+    st.players.p2!.position = {
+      x: reactorStation.x * STATION_MAP.tileSize,
+      y: reactorStation.y * STATION_MAP.tileSize,
+    };
+    host.receive('p2', { type: 'action', action: 'restore' }, 4000);
+    expect(st.sabotageActive).toBe(false);
+
+    // Trigger O2 after cooldown and let it expire on tick
+    host.receive('p1', { type: 'action', action: 'sabotage', target: 'o2' }, 30_000);
+    expect(st.sabotageActive).toBe(true);
+    host.tick(30_000 + CRITICAL_SABOTAGE_MS + 10);
+    host.stop();
+    expect(st.phase).toBe('ended');
+    expect(st.winner).toBe('impostor');
+  });
+
+  it('persists CareerStats across matches in local storage', () => {
+    const backing = new Map<string, string>();
+    const storage: StorageLike = {
+      getItem: (key) => backing.get(key) ?? null,
+      setItem: (key, value) => backing.set(key, value),
+    };
+    expect(loadCareerStats(storage)).toEqual({
+      matchesPlayed: 0,
+      crewWins: 0,
+      impostorWins: 0,
+      tasksCompleted: 0,
+      gamesSurvived: 0,
+    });
+    recordCareerMatch({ didWin: true, role: 'crew', tasksCompleted: 4, survived: true }, storage);
+    const updated = recordCareerMatch(
+      { didWin: true, role: 'impostor', tasksCompleted: 0, survived: true },
+      storage,
+    );
+    expect(updated).toEqual({
+      matchesPlayed: 2,
+      crewWins: 1,
+      impostorWins: 1,
+      tasksCompleted: 4,
+      gamesSurvived: 2,
+    });
+    expect(loadCareerStats(storage)).toEqual(updated);
+  });
 });
+
 
 

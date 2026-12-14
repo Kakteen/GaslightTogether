@@ -93,6 +93,19 @@
   const crewNeeded = $derived(Math.max(0, 4 - players.length));
   const unreadCount = $derived(chatOpen ? 0 : Math.max(0, chat.length - lastReadChatCount));
 
+  const QUICK_LOBBY_PHRASES = [
+    'Ready up!',
+    'Switch map?',
+    'Start when ready',
+    'Nice fit!',
+  ];
+
+  function sendQuickLobbyPhrase(phrase: string) {
+    chatDraft = phrase;
+    const synthetic = { preventDefault: () => {} } as SubmitEvent;
+    onSendChat(synthetic);
+  }
+
   function handleCopyClick() {
     onCopyInvite();
     copiedFeedback = true;
@@ -271,6 +284,13 @@
             </p>
           {:else}
             <p class="muted">Walk around Dropship or coordinate match rules here.</p>
+          {/each}
+        </div>
+        <div class="lobby-quick-row" role="group" aria-label="Quick lobby chat">
+          {#each QUICK_LOBBY_PHRASES as phrase (phrase)}
+            <button type="button" class="lobby-quick-btn" onclick={() => sendQuickLobbyPhrase(phrase)}>
+              {phrase}
+            </button>
           {/each}
         </div>
         <form class="chat-form" onsubmit={onSendChat}>
@@ -634,6 +654,29 @@
   }
   .muted {
     color: var(--muted);
+  }
+  .lobby-quick-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    padding: 7px 10px 6px;
+    border-top: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .lobby-quick-btn {
+    min-height: 26px;
+    padding: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--surface-alt);
+    color: var(--text);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .lobby-quick-btn:hover {
+    border-color: var(--acid);
+    color: var(--acid);
   }
   .chat-form {
     display: flex;

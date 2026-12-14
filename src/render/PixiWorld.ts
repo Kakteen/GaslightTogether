@@ -2,6 +2,7 @@ import { Application, Container, Graphics, Text } from 'pixi.js';
 import {
   DROPSHIP_MAP,
   getMapById,
+  getSabotageStation,
   isTileWalkable,
   isWalkable,
   pixelHeight,
@@ -11,7 +12,7 @@ import {
   type GameMap,
   type MapObstacle,
 } from '../game/map';
-import type { CosmeticLoadout, MapId, Vec2 } from '../game/types';
+import type { CosmeticLoadout, MapId, SabotageKind, Vec2 } from '../game/types';
 import { THEMES, type ThemeDefinition } from '../ui/themes';
 
 export interface DrawPlayer extends Vec2 {
@@ -43,10 +44,12 @@ export interface WorldSnapshot {
   completedTasks: string[];
   allies: string[];
   sabotageActive: boolean;
+  sabotageKind?: SabotageKind | null;
   isImpostor: boolean;
   ventId?: string | null;
   ventTimeLeftMs?: number;
   camsActive?: boolean;
+  spectateId?: string | null;
   inputDisabled?: boolean;
   joystickActive?: boolean;
   theme?: ThemeDefinition;
@@ -122,6 +125,7 @@ export class PixiWorld {
   };
   private readonly actorNodes = new Map<string, ActorNode>();
   private readonly bodyGraphics = new Graphics();
+  private readonly fxLayer = new Graphics();
   private keys = new Set<string>();
   private lastInput = 0;
   private lastStopSync = 0;
@@ -147,6 +151,19 @@ export class PixiWorld {
   private lastMaskX = NaN;
   private lastMaskY = NaN;
   private lastMaskRadius = NaN;
+  private prevCompletedCount = 0;
+  private prevMapForTasks = 'skeld';
+  private lastFootstepAt = 0;
+  private fxParticles: Array<{
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    life: number;
+    maxLife: number;
+    size: number;
+    color: string;
+  }> = [];
   private readonly remoteTrack = new Map<
     string,
     {
@@ -244,6 +261,7 @@ export class PixiWorld {
       this.labelsLayer,
       this.bodyGraphics,
       this.actors,
+      this.fxLayer,
       this.darkness,
       this.selfMask,
     );
@@ -278,12 +296,43 @@ export class PixiWorld {
     const targetMap = this.resolveTargetMap(snapshot);
     const nextThemeId = snapshot.theme?.id ?? 'aegis-orbital';
     const mapChanged = targetMap.id !== this.activeMapKey;
+    const prevCount = this.prevCompletedCount;
+    const sameMap = this.prevMapForTasks === targetMap.id;
+    this.prevMapForTasks = targetMap.id;
+    this.prevCompletedCount = snapshot.completedTasks.length;
+    if (
+      sameMap &&
+      snapshot.phase === 'playing' &&
+      !snapshot.reducedMotion &&
+      snapshot.completedTasks.length > prevCount &&
+      nextSelf
+    ) {
+      const selfNode = this.actorNodes.get(nextSelf.id);
+      const bx = selfNode ? selfNode.lastPos.x : nextSelf.x;
+      const by = selfNode ? selfNode.lastPos.y : nextSelf.y;
+      for (let i = 0; i < 16; i += 1) {
+        const ang = (i / 16) * Math.PI * 2;
+        const spd = 45 + (i % 4) * 28;
+        this.fxParticles.push({
+          x: bx,
+          y: by - 8,
+          vx: Math.cos(ang) * spd,
+          vy: Math.sin(ang) * spd - 12,
+          life: 0,
+          maxLife: 650,
+          size: i % 2 === 0 ? 3.5 : 2.5,
+          color: i % 3 === 0 ? '#4ade80' : i % 3 === 1 ? '#fde047' : '#38bdf8',
+        });
+      }
+    }
+
     if (mapChanged) {
       this.activeMapKey = targetMap.id;
       this.currentMap = targetMap;
       this.obsById = new Map((targetMap.obstacles ?? []).map((o) => [o.id, o]));
       this.remoteTrack.clear();
       this.localTrail = [];
+      this.fxParticles = [];
       for (const node of this.actorNodes.values()) {
         const latest = snapshot.players.find((p) => p.id === node.label.text) ?? null;
         if (latest) {
@@ -545,24 +594,55 @@ export class PixiWorld {
       const rh = room.h * tile;
       const style = room.floorStyle ?? 'metal';
 
-      if (room.id === 'medbay' || style === 'medbay') {
+      if (room.id === 'medbay' || room.id === 'medical' || style === 'medbay') {
         this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#4a8a92', alpha: 0.34 });
-        this.floor
-          .rect(rx + rw / 2 - 12, ry + rh / 2 - 30, 24, 60)
-          .fill({ color: '#bae6fd', alpha: 0.14 });
-        this.floor
-          .rect(rx + rw / 2 - 30, ry + rh / 2 - 12, 60, 24)
-          .fill({ color: '#bae6fd', alpha: 0.14 });
+        if (room.id === 'decon') {
+          for (let dx = rx + 18; dx < rx + rw - 18; dx += 22) {
+            this.floor
+              .roundRect(dx, ry + 10, 10, rh - 20, 3)
+              .fill({ color: '#134e4a', alpha: 0.55 })
+              .stroke({ color: '#2dd4bf', width: 1.4, alpha: 0.65 });
+          }
+        } else {
+          this.floor
+            .rect(rx + rw / 2 - 12, ry + rh / 2 - 30, 24, 60)
+            .fill({ color: '#bae6fd', alpha: 0.14 });
+          this.floor
+            .rect(rx + rw / 2 - 30, ry + rh / 2 - 12, 60, 24)
+            .fill({ color: '#bae6fd', alpha: 0.14 });
+        }
       } else if (room.id === 'o2' || style === 'o2') {
         this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#3b8274', alpha: 0.32 });
-      } else if (room.id === 'snowyard' || style === 'snow') {
+        if (room.id === 'greenhouse') {
+          for (let gx = rx + 16; gx < rx + rw - 16; gx += 44) {
+            this.floor.moveTo(gx, ry + 6).lineTo(gx, ry + rh - 6).stroke({ color: '#86efac', width: 1.2, alpha: 0.22 });
+          }
+        }
+      } else if (room.id === 'courtyard' || room.id === 'snowyard' || style === 'snow') {
         this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#cbd5e1', alpha: 0.36 });
-      } else if (room.id === 'storage' || style === 'storage') {
-        this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#7d634a', alpha: 0.28 });
+        if (map.id === 'polus') {
+          // Packed stone walkways connecting Polus compound buildings
+          const pathCol = '#64748b';
+          this.floor.roundRect(24.5 * tile, 16 * tile, 3 * tile, 16.5 * tile, 10).fill({ color: pathCol, alpha: 0.28 });
+          this.floor.roundRect(16 * tile, 26.5 * tile, 31 * tile, 2.8 * tile, 10).fill({ color: pathCol, alpha: 0.25 });
+          this.floor.roundRect(16 * tile, 18 * tile, 12 * tile, 2.2 * tile, 8).fill({ color: pathCol, alpha: 0.2 });
+          // Snowdrifts
+          for (const [sx, sy, sr] of [
+            [18.5, 22.5, 22],
+            [33.5, 19.5, 26],
+            [27.5, 29.8, 24],
+            [44.2, 28.8, 20],
+          ] as const) {
+            this.floor.ellipse(sx * tile, sy * tile, sr, sr * 0.55).fill({ color: '#f1f5f9', alpha: 0.24 });
+          }
+        }
+      } else if (room.id === 'storage' || room.id === 'vault' || room.id === 'cargo' || style === 'storage') {
+        const floorFill = room.id === 'vault' ? '#7c6228' : '#7d634a';
+        this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: floorFill, alpha: 0.28 });
         this.floor
           .roundRect(rx + 20, ry + 20, rw - 40, rh - 40, 8)
           .stroke({ color: '#eab308', width: 2, alpha: 0.24 });
-      } else if (room.id === 'admin') {
+      } else if (room.id === 'admin' || room.id === 'records') {
         this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#4f7352', alpha: 0.3 });
         this.floor
           .roundRect(rx + 14, ry + 14, rw - 28, rh - 28, 6)
@@ -577,12 +657,36 @@ export class PixiWorld {
             .lineTo(sx + 8, ry + 14)
             .stroke({ color: '#eab308', width: 3, alpha: 0.45 });
         }
-      } else if (room.id === 'cafeteria' || room.id === 'meeting') {
+      } else if (room.id === 'cafeteria' || room.id === 'meeting' || room.id === 'office' || room.id === 'mainhall') {
         this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#8ea1b0', alpha: 0.2 });
+        if (room.id === 'mainhall') {
+          // Crimson Toppat carpet runner
+          this.floor
+            .roundRect(rx + 22, ry + rh * 0.34, rw - 44, rh * 0.32, 6)
+            .fill({ color: '#991b1b', alpha: 0.42 })
+            .stroke({ color: '#facc15', width: 1.5, alpha: 0.38 });
+        } else if (room.id === 'meeting') {
+          this.floor
+            .roundRect(rx + rw * 0.2, ry + rh * 0.28, rw * 0.6, rh * 0.44, 12)
+            .fill({ color: '#6b4226', alpha: 0.26 })
+            .stroke({ color: '#fbbf24', width: 1.5, alpha: 0.3 });
+        } else {
+          this.floor
+            .circle(rx + rw / 2, ry + rh / 2, Math.min(rw, rh) * 0.26)
+            .fill({ color: '#6b7d8c', alpha: 0.2 })
+            .stroke({ color: '#cbd5e1', width: 2, alpha: 0.24 });
+        }
+      } else if (room.id === 'gap') {
+        // Airship Gap Room sky chasm with central steel platform bridge
+        this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#2b3847', alpha: 0.32 });
         this.floor
-          .circle(rx + rw / 2, ry + rh / 2, Math.min(rw, rh) * 0.26)
-          .fill({ color: '#6b7d8c', alpha: 0.2 })
-          .stroke({ color: '#cbd5e1', width: 2, alpha: 0.24 });
+          .roundRect(rx + rw * 0.28, ry + 18, rw * 0.44, rh - 36, 8)
+          .fill({ color: '#102033', alpha: 0.78 })
+          .stroke({ color: '#38bdf8', width: 1.8, alpha: 0.45 });
+        this.floor
+          .roundRect(rx + 18, ry + rh * 0.36, rw - 36, rh * 0.28, 4)
+          .fill({ color: '#475569', alpha: 0.85 })
+          .stroke({ color: '#eab308', width: 2, alpha: 0.7 });
       } else if (room.id === 'shields') {
         this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#394c70', alpha: 0.26 });
       } else if (room.id === 'navigation' || style === 'navigation') {
@@ -686,20 +790,18 @@ export class PixiWorld {
     const p = this.propsLayer;
 
     if (map.id === 'dropship') {
-      // Launch hatch chevrons on east bulkhead
+      // Launch hatch chevrons on east bulkhead & nose cockpit window
       for (let i = 0; i < 6; i += 1) {
         p.rect(19.2 * tile, (6.2 + i * 0.95) * tile, 1.5 * tile, 12).fill({
           color: i % 2 === 0 ? '#eab308' : '#1e293b',
           alpha: 0.72,
         });
       }
-      // Dropship floor emblem
       p.circle(12 * tile, 9 * tile, 42)
         .fill({ color: '#1b2836', alpha: 0.55 })
         .stroke({ color: '#38bdf8', width: 2, alpha: 0.45 });
       p.circle(12 * tile, 9 * tile, 28).stroke({ color: '#94a3b8', width: 1.5, alpha: 0.35 });
 
-      // Obstacles (Customize Desk & Cargo Crates)
       for (const obs of map.obstacles ?? []) {
         const ox = obs.x * tile;
         const oy = obs.y * tile;
@@ -709,10 +811,18 @@ export class PixiWorld {
           p.roundRect(ox, oy, ow, oh, 6)
             .fill({ color: '#273847' })
             .stroke({ color: '#0b1014', width: 2.5 });
-          // Dual glowing customization laptop monitors on desk
           p.roundRect(ox + ow * 0.28, oy + 6, ow * 0.44, oh - 12, 4)
             .fill({ color: '#0f2738' })
             .stroke({ color: '#38bdf8', width: 2 });
+        } else if (obs.kind === 'bench') {
+          p.roundRect(ox, oy, ow, oh, 5)
+            .fill({ color: '#263442' })
+            .stroke({ color: '#0b1014', width: 2.2 });
+          for (let s = 8; s < ow - 16; s += 28) {
+            p.roundRect(ox + s, oy + 4, 20, oh - 8, 3)
+              .fill({ color: '#475569' })
+              .stroke({ color: '#0b1014', width: 1.5 });
+          }
         } else {
           p.roundRect(ox, oy, ow, oh, 5)
             .fill({ color: '#7c5838' })
@@ -725,7 +835,6 @@ export class PixiWorld {
         }
       }
 
-      // Glowing Customize Pad on floor below laptop desk
       if (map.customizeLaptop) {
         const lx = map.customizeLaptop.x * tile;
         const ly = map.customizeLaptop.y * tile;
@@ -736,53 +845,65 @@ export class PixiWorld {
       return;
     }
 
-    // Generic rich props for MIRA HQ, Polus, and The Airship
-    for (const obs of map.obstacles ?? []) {
-      if (obs.shape === 'circle') {
-        const cx = obs.x * tile;
-        const cy = obs.y * tile;
-        const cr = (obs.r ?? 0.8) * tile;
-        p.ellipse(cx, cy + 4, cr + 5, cr).fill({ color: '#000000', alpha: 0.22 });
-        const fill =
-          obs.kind === 'emergency-table'
-            ? '#94a3b8'
-            : obs.kind === 'shields-core'
-              ? '#1b2840'
-              : '#9fb0bd';
-        p.circle(cx, cy, cr).fill({ color: fill }).stroke({ color: '#0b1014', width: 2.4 });
-      } else {
-        const ox = obs.x * tile;
-        const oy = obs.y * tile;
-        const ow = (obs.w ?? 1.5) * tile;
-        const oh = (obs.h ?? 1.2) * tile;
-        let fill = '#334155';
-        let accent = '#0b1014';
-        if (obs.kind === 'crate') fill = '#8b6340';
-        else if (obs.kind === 'bed') fill = '#dce7ee';
-        else if (obs.kind === 'reactor-core') {
-          fill = '#1e2b38';
-          accent = '#38bdf8';
-        } else if (obs.kind === 'engine-core' || obs.kind === 'generator') {
-          fill = '#28333e';
-          accent = '#f59e0b';
-        } else if (obs.kind === 'admin-table') {
-          fill = '#22382f';
-          accent = '#4ade80';
-        } else if (obs.kind === 'analyzer' || obs.kind === 'scrubber') {
-          fill = '#1d3a34';
-          accent = '#2dd4bf';
-        }
-        p.roundRect(ox, oy, ow, oh, 6)
-          .fill({ color: fill })
-          .stroke({ color: '#0b1014', width: 2.4 });
-        if (accent !== '#0b1014') {
-          p.roundRect(ox + 6, oy + 6, Math.max(8, ow - 12), Math.max(8, oh - 12), 4).stroke({
-            color: accent,
-            width: 1.6,
-            alpha: 0.72,
-          });
-        }
+    // Authentic rich map props & machines for Polus, MIRA HQ, and The Airship
+    if (map.id === 'polus') {
+      // Polus Dropship exterior nose engines & struts at top-left
+      for (const nx of [21.8, 30.2]) {
+        p.roundRect(nx * tile - 14, 1.4 * tile, 28, 34, 6)
+          .fill({ color: '#27313b' })
+          .stroke({ color: '#0b1014', width: 2.8 });
+        p.roundRect(nx * tile - 9, 1.15 * tile, 18, 14, 4)
+          .fill({ color: '#475569' })
+          .stroke({ color: '#38bdf8', width: 1.5, alpha: 0.65 });
       }
+      // Outdoor snow-dusted pines & compound lamps in Snow Yard
+      for (const [px, py] of [
+        [17.6, 17.5],
+        [45.4, 17.6],
+        [17.8, 31.4],
+        [45.2, 31.4],
+      ] as const) {
+        const tx = px * tile;
+        const ty = py * tile;
+        p.circle(tx, ty + 3, 13).fill({ color: '#0b1014', alpha: 0.25 });
+        p.circle(tx, ty, 11).fill({ color: '#14532d' }).stroke({ color: '#0b1014', width: 2 });
+        p.circle(tx - 2, ty - 2, 6).fill({ color: '#e2e8f0', alpha: 0.72 });
+      }
+      // Exterior Satellite Dish south of Comms
+      p.circle(32 * tile, 44.3 * tile, 18)
+        .fill({ color: '#334155' })
+        .stroke({ color: '#0b1014', width: 2.4 });
+      p.circle(32 * tile, 44.3 * tile, 11)
+        .fill({ color: '#94a3b8' })
+        .stroke({ color: '#475569', width: 1.5 });
+    }
+
+    if (map.id === 'mira') {
+      // Sky Balcony brass safety railing along south edge
+      p.rect(48.3 * tile, 42.65 * tile, 9.4 * tile, 5)
+        .fill({ color: '#cbd5e1' })
+        .stroke({ color: '#0b1014', width: 1.5 });
+      // MIRA Launchpad yellow landing ring
+      p.circle(9 * tile, 36 * tile, 36).stroke({ color: '#facc15', width: 2.5, alpha: 0.45 });
+    }
+
+    if (map.id === 'airship') {
+      // Airship Meeting Room long mahogany conference table overlay
+      const mx = map.emergencyButton.x * tile;
+      const my = map.emergencyButton.y * tile;
+      p.roundRect(mx - 88, my - 26, 176, 52, 16)
+        .fill({ color: '#6b3e26' })
+        .stroke({ color: '#0b1014', width: 2.8 });
+      p.roundRect(mx - 80, my - 20, 160, 40, 12).stroke({ color: '#d97706', width: 1.5, alpha: 0.45 });
+      for (let i = -3; i <= 3; i += 1) {
+        if (i === 0) continue;
+        p.circle(mx + i * 24, my - 33, 6.5).fill({ color: '#991b1b' }).stroke({ color: '#0b1014', width: 1.8 });
+        p.circle(mx + i * 24, my + 33, 6.5).fill({ color: '#991b1b' }).stroke({ color: '#0b1014', width: 1.8 });
+      }
+    }
+
+    for (const obs of map.obstacles ?? []) {
+      this.drawRichObstacle(p, obs, tile, map);
     }
 
     // Emergency Meeting Button pedestal
@@ -833,6 +954,314 @@ export class PixiWorld {
       p.circle(tx(15, 0), ty(15, 0), 3.4)
         .fill({ color: '#0f172a' })
         .stroke({ color: '#475569', width: 1.1 });
+    }
+  }
+
+  private drawRichObstacle(p: Graphics, obs: MapObstacle, tile: number, map: GameMap): void {
+    if (obs.shape === 'circle') {
+      const cx = obs.x * tile;
+      const cy = obs.y * tile;
+      const cr = (obs.r ?? 0.8) * tile;
+      p.ellipse(cx, cy + 5, cr + 6, cr + 1).fill({ color: '#000000', alpha: 0.25 });
+
+      if (obs.kind === 'emergency-table') {
+        for (let i = 0; i < 6; i += 1) {
+          const ang = (i / 6) * Math.PI * 2 + Math.PI / 6;
+          p.circle(cx + Math.cos(ang) * (cr - 1), cy + Math.sin(ang) * (cr - 1), 7.5)
+            .fill({ color: '#394c57' })
+            .stroke({ color: '#0b1014', width: 2 });
+        }
+        p.circle(cx, cy, cr - 2).fill({ color: '#94a3b8' }).stroke({ color: '#0b1014', width: 2.8 });
+        p.circle(cx, cy, cr - 9).stroke({ color: '#cbd5e1', width: 1.8, alpha: 0.7 });
+      } else if (obs.kind === 'dining-table') {
+        for (let s = 0; s < 4; s += 1) {
+          const ang = (s * Math.PI) / 2 + Math.PI / 4;
+          p.circle(cx + Math.cos(ang) * (cr - 1), cy + Math.sin(ang) * (cr - 1), 5)
+            .fill({ color: '#475569' })
+            .stroke({ color: '#0b1014', width: 1.5 });
+        }
+        p.circle(cx, cy, cr - 2).fill({ color: '#9fb0bd' }).stroke({ color: '#0b1014', width: 2.2 });
+        p.roundRect(cx - 7, cy - 4, 7, 5, 1.5).fill({ color: '#cbd5e1' });
+        p.circle(cx + 5, cy + 3, 2.8).fill({ color: '#f97316' });
+      } else if (obs.kind === 'o2-tree') {
+        p.circle(cx, cy, cr).fill({ color: '#1b3a34' }).stroke({ color: '#0b1014', width: 2.8 });
+        p.circle(cx, cy, cr - 7).fill({ color: '#0e2923' }).stroke({ color: '#34d399', width: 2 });
+        for (let b = 0; b < 5; b += 1) {
+          const ang = (b * Math.PI * 2) / 5;
+          p.circle(cx + Math.cos(ang) * 11, cy + Math.sin(ang) * 11, 9)
+            .fill({ color: '#16a34a' })
+            .stroke({ color: '#0b1014', width: 1.6 });
+        }
+        p.circle(cx, cy, 8).fill({ color: '#4ade80' });
+      } else if (obs.kind === 'gunner-station') {
+        p.rect(cx + cr - 4, cy - 6, 36, 12).fill({ color: '#334155' }).stroke({ color: '#0b1014', width: 2 });
+        p.circle(cx, cy, cr).fill({ color: '#1b272c' }).stroke({ color: '#0b1014', width: 2.5 });
+        p.circle(cx, cy, 11).fill({ color: '#475569' }).stroke({ color: '#0b1014', width: 2 });
+      } else if (obs.kind === 'telescope') {
+        p.circle(cx, cy, cr).fill({ color: '#1e293b' }).stroke({ color: '#0b1014', width: 2.5 });
+        p.circle(cx, cy, cr - 7).fill({ color: '#e2e8f0' }).stroke({ color: '#38bdf8', width: 2 });
+        p.roundRect(cx - 4, cy - cr - 6, 8, cr + 10, 3)
+          .fill({ color: '#f59e0b' })
+          .stroke({ color: '#0b1014', width: 1.8 });
+      } else if (obs.kind === 'shields-core') {
+        const isRuby = map.id === 'airship';
+        p.circle(cx, cy, cr)
+          .fill({ color: isRuby ? '#2c1220' : '#1b2840' })
+          .stroke({ color: '#0b1014', width: 2.6 });
+        p.circle(cx, cy, cr * 0.55)
+          .fill({ color: isRuby ? '#e11d48' : '#38bdf8' })
+          .stroke({ color: isRuby ? '#fda4af' : '#bae6fd', width: 2 });
+      } else {
+        p.circle(cx, cy, cr).fill({ color: '#475569' }).stroke({ color: '#0b1014', width: 2.2 });
+      }
+      return;
+    }
+
+    const ox = obs.x * tile;
+    const oy = obs.y * tile;
+    const ow = (obs.w ?? 1.5) * tile;
+    const oh = (obs.h ?? 1.2) * tile;
+
+    if (obs.kind === 'lava-pit') {
+      p.roundRect(ox - 4, oy - 4, ow + 8, oh + 8, 18)
+        .fill({ color: '#1e1b24' })
+        .stroke({ color: '#0b1014', width: 3 });
+      p.roundRect(ox + 6, oy + 6, ow - 12, oh - 12, 14)
+        .fill({ color: '#7c2d12' })
+        .stroke({ color: '#ea580c', width: 2.5 });
+      p.roundRect(ox + 14, oy + 14, ow - 28, oh - 28, 10).fill({ color: '#f97316' });
+      return;
+    }
+
+    if (obs.kind === 'snow-rock') {
+      p.ellipse(ox + ow / 2, oy + oh + 2, ow * 0.46, 8).fill({ color: '#000000', alpha: 0.25 });
+      p.roundRect(ox, oy, ow, oh, 14)
+        .fill({ color: '#475569' })
+        .stroke({ color: '#0b1014', width: 2.8 });
+      p.roundRect(ox + 6, oy + 4, ow - 12, oh * 0.45, 9).fill({ color: '#cbd5e1', alpha: 0.85 });
+      return;
+    }
+
+    if (obs.kind === 'boiler-tank') {
+      p.ellipse(ox + ow / 2, oy + oh + 3, ow * 0.46, 7).fill({ color: '#000000', alpha: 0.26 });
+      p.roundRect(ox, oy, ow, oh, 14)
+        .fill({ color: '#7c2d12' })
+        .stroke({ color: '#0b1014', width: 2.8 });
+      p.roundRect(ox + 7, oy + 8, ow - 14, oh - 16, 10)
+        .fill({ color: '#c2410c' })
+        .stroke({ color: '#fdba74', width: 1.6, alpha: 0.72 });
+      p.circle(ox + ow / 2, oy + oh / 2, 9)
+        .fill({ color: '#e2e8f0' })
+        .stroke({ color: '#0b1014', width: 2 });
+      p.moveTo(ox + ow / 2, oy + oh / 2)
+        .lineTo(ox + ow / 2 + 5, oy + oh / 2 - 4)
+        .stroke({ color: '#dc2626', width: 2 });
+      return;
+    }
+
+    if (obs.kind === 'specimen-tanks') {
+      p.roundRect(ox, oy, ow, oh, 6)
+        .fill({ color: '#1e293b' })
+        .stroke({ color: '#0b1014', width: 2.5 });
+      const count = 4;
+      const step = (ow - 16) / count;
+      for (let i = 0; i < count; i += 1) {
+        const tx = ox + 10 + i * step;
+        p.roundRect(tx, oy + 6, step - 6, oh - 12, 5)
+          .fill({ color: i % 2 === 0 ? '#0f4c5c' : '#3b1d5e' })
+          .stroke({ color: i % 2 === 0 ? '#2dd4bf' : '#c084fc', width: 1.8 });
+      }
+      return;
+    }
+
+    if (obs.kind === 'vitals-panel') {
+      p.roundRect(ox, oy, ow, oh, 5)
+        .fill({ color: '#18242c' })
+        .stroke({ color: '#0b1014', width: 2.4 });
+      p.roundRect(ox + 6, oy + 5, ow - 12, oh - 10, 3)
+        .fill({ color: '#081818' })
+        .stroke({ color: '#2dd4bf', width: 1.4 });
+      return;
+    }
+
+    if (obs.kind === 'bed') {
+      const horiz = ow > oh;
+      const count = 3;
+      for (let i = 0; i < count; i += 1) {
+        if (horiz) {
+          const bw = (ow - 8) / count;
+          const bx = ox + 4 + i * bw;
+          p.roundRect(bx, oy + 2, bw - 4, oh - 4, 5).fill({ color: '#e2edf2' }).stroke({ color: '#0b1014', width: 2 });
+          p.roundRect(bx + 4, oy + 4, bw - 12, 9, 3).fill({ color: '#7dd3fc', alpha: 0.85 });
+        } else {
+          const bh = (oh - 8) / count;
+          const by = oy + 4 + i * bh;
+          p.roundRect(ox + 2, by, ow - 4, bh - 4, 5).fill({ color: '#e2edf2' }).stroke({ color: '#0b1014', width: 2 });
+          p.roundRect(ox + ow - 14, by + 4, 9, bh - 12, 3).fill({ color: '#7dd3fc', alpha: 0.85 });
+        }
+      }
+      return;
+    }
+
+    if (obs.kind === 'analyzer') {
+      p.roundRect(ox, oy, ow, oh, 5).fill({ color: '#29434d' }).stroke({ color: '#0b1014', width: 2.4 });
+      const vials = Math.max(3, Math.floor(ow / 20));
+      for (let v = 0; v < vials; v += 1) {
+        p.circle(ox + 12 + v * 16, oy + oh / 2, 3.6).fill({
+          color: ['#ef4444', '#38bdf8', '#22c55e', '#facc15', '#c084fc'][v % 5]!,
+        });
+      }
+      return;
+    }
+
+    if (obs.kind === 'planter') {
+      p.roundRect(ox, oy, ow, oh, 6).fill({ color: '#5c4033' }).stroke({ color: '#0b1014', width: 2.4 });
+      p.roundRect(ox + 5, oy + 5, ow - 10, oh - 10, 4).fill({ color: '#14532d' });
+      for (let i = 0; i < 4; i += 1) {
+        p.circle(ox + 16 + (i % 2) * (ow - 32), oy + 16 + Math.floor(i / 2) * (oh - 32), 9).fill({
+          color: i % 2 === 0 ? '#22c55e' : '#4ade80',
+        });
+      }
+      return;
+    }
+
+    if (obs.kind === 'scrubber') {
+      p.roundRect(ox, oy, ow, oh, 6).fill({ color: '#1b352f' }).stroke({ color: '#0b1014', width: 2.4 });
+      p.roundRect(ox + 6, oy + 6, ow - 12, oh - 12, 4).stroke({ color: '#34d399', width: 1.6, alpha: 0.8 });
+      return;
+    }
+
+    if (obs.kind === 'engine-core') {
+      p.roundRect(ox, oy, ow, oh, 10).fill({ color: '#2b3640' }).stroke({ color: '#0b1014', width: 2.8 });
+      p.roundRect(ox + 7, oy + 7, ow - 14, oh - 14, 7)
+        .fill({ color: '#182028' })
+        .stroke({ color: '#f59e0b', width: 1.8, alpha: 0.78 });
+      return;
+    }
+
+    if (obs.kind === 'reactor-core') {
+      p.roundRect(ox, oy, ow, oh, 10).fill({ color: '#232e38' }).stroke({ color: '#0b1014', width: 2.8 });
+      p.roundRect(ox + 7, oy + 7, ow - 14, oh - 14, 6)
+        .fill({ color: '#0f2233' })
+        .stroke({ color: '#38bdf8', width: 1.8, alpha: 0.8 });
+      return;
+    }
+
+    if (obs.kind === 'generator') {
+      p.ellipse(ox + ow / 2, oy + oh + 3, ow * 0.46, 7).fill({ color: '#000000', alpha: 0.25 });
+      p.roundRect(ox, oy, ow, oh, 7).fill({ color: '#27323d' }).stroke({ color: '#0b1014', width: 2.8 });
+      p.roundRect(ox + 7, oy + 7, ow - 14, oh - 14, 4)
+        .fill({ color: '#182128' })
+        .stroke({ color: '#eab308', width: 1.8, alpha: 0.8 });
+      return;
+    }
+
+    if (obs.kind === 'admin-table') {
+      p.ellipse(ox + ow / 2, oy + oh + 3, ow * 0.46, 7).fill({ color: '#000000', alpha: 0.25 });
+      p.roundRect(ox, oy, ow, oh, 7).fill({ color: '#273830' }).stroke({ color: '#0b1014', width: 2.5 });
+      p.roundRect(ox + 8, oy + 6, ow - 16, oh - 12, 4).fill({ color: '#0f2920' });
+      return;
+    }
+
+    if (obs.kind === 'helm') {
+      p.roundRect(ox, oy, ow, oh, 8).fill({ color: '#16242f' }).stroke({ color: '#0b1014', width: 2.6 });
+      p.roundRect(ox + 6, oy + 8, ow - 12, oh - 16, 4)
+        .fill({ color: '#0c273b' })
+        .stroke({ color: '#38bdf8', width: 1.6, alpha: 0.8 });
+      return;
+    }
+
+    if (obs.kind === 'brig-cells') {
+      p.roundRect(ox, oy, ow, oh, 4).fill({ color: '#1e293b' }).stroke({ color: '#0b1014', width: 2.4 });
+      if (ow > oh) {
+        for (let bx = ox + 12; bx < ox + ow - 8; bx += 14) {
+          p.moveTo(bx, oy + 3).lineTo(bx, oy + oh - 3).stroke({ color: '#94a3b8', width: 2.6 });
+        }
+      } else {
+        for (let by = oy + 12; by < oy + oh - 8; by += 14) {
+          p.moveTo(ox + 3, by).lineTo(ox + ow - 3, by).stroke({ color: '#94a3b8', width: 2.6 });
+        }
+      }
+      return;
+    }
+
+    if (obs.kind === 'weapons-rack') {
+      p.roundRect(ox, oy, ow, oh, 5).fill({ color: '#3f2e26' }).stroke({ color: '#0b1014', width: 2.4 });
+      for (let gx = ox + 12; gx < ox + ow - 12; gx += 18) {
+        p.roundRect(gx, oy + 6, 7, oh - 12, 2).fill({ color: '#94a3b8' }).stroke({ color: '#0b1014', width: 1.2 });
+      }
+      return;
+    }
+
+    if (obs.kind === 'couch') {
+      p.roundRect(ox, oy, ow, oh, 8).fill({ color: '#7f1d1d' }).stroke({ color: '#0b1014', width: 2.5 });
+      p.roundRect(ox + 8, oy + 5, ow - 16, oh - 10, 5)
+        .fill({ color: '#b91c1c' })
+        .stroke({ color: '#fca5a5', width: 1, alpha: 0.45 });
+      return;
+    }
+
+    if (obs.kind === 'gold-crate') {
+      p.roundRect(ox, oy, ow, oh, 5).fill({ color: '#78350f' }).stroke({ color: '#0b1014', width: 2.5 });
+      for (let gx = ox + 8; gx < ox + ow - 16; gx += 18) {
+        p.roundRect(gx, oy + 8, 13, oh - 16, 2)
+          .fill({ color: '#facc15' })
+          .stroke({ color: '#a16207', width: 1.4 });
+      }
+      return;
+    }
+
+    if (obs.kind === 'drum') {
+      const count = Math.max(2, Math.floor(ow / 22));
+      for (let i = 0; i < count; i += 1) {
+        const dx = ox + 13 + i * 20;
+        const dy = oy + oh / 2;
+        p.circle(dx, dy, 9.5).fill({ color: '#dc2626' }).stroke({ color: '#0b1014', width: 2 });
+        p.circle(dx, dy, 3.5).fill({ color: '#7f1d1d' });
+      }
+      return;
+    }
+
+    if (obs.kind === 'crate') {
+      p.roundRect(ox, oy, ow, oh, 5).fill({ color: '#8b6340' }).stroke({ color: '#0b1014', width: 2.5 });
+      p.moveTo(ox + 5, oy + 5)
+        .lineTo(ox + ow - 5, oy + oh - 5)
+        .moveTo(ox + ow - 5, oy + 5)
+        .lineTo(ox + 5, oy + oh - 5)
+        .stroke({ color: '#0b1014', width: 1.6, alpha: 0.45 });
+      return;
+    }
+
+    if (obs.kind === 'desk') {
+      p.roundRect(ox, oy, ow, oh, 5).fill({ color: '#2b3742' }).stroke({ color: '#0b1014', width: 2.4 });
+      const screens = Math.max(2, Math.floor(ow / 34));
+      for (let s = 0; s < screens; s += 1) {
+        p.roundRect(ox + 10 + s * 30, oy + 6, 22, oh - 12, 3)
+          .fill({ color: '#0c273b' })
+          .stroke({ color: '#38bdf8', width: 1.4, alpha: 0.78 });
+      }
+      return;
+    }
+
+    if (obs.kind === 'server-rack') {
+      p.roundRect(ox, oy, ow, oh, 5).fill({ color: '#1e293b' }).stroke({ color: '#0b1014', width: 2.4 });
+      p.roundRect(ox + 5, oy + 5, Math.max(6, ow - 10), Math.max(6, oh - 10), 3).stroke({
+        color: '#64748b',
+        width: 1.4,
+      });
+      return;
+    }
+
+    // Default console / counter / weather-node
+    p.roundRect(ox, oy, ow, oh, 5).fill({ color: '#334155' }).stroke({ color: '#0b1014', width: 2.2 });
+    if (obs.kind === 'weather-node') {
+      p.circle(ox + ow / 2, oy + oh / 2, 12).fill({ color: '#1e293b' }).stroke({ color: '#38bdf8', width: 1.8 });
+    } else if (obs.kind === 'capacitor') {
+      p.roundRect(ox + 5, oy + 5, Math.max(6, ow - 10), Math.max(6, oh - 10), 3).stroke({
+        color: '#facc15',
+        width: 1.6,
+        alpha: 0.78,
+      });
     }
   }
 
@@ -1247,7 +1676,17 @@ export class PixiWorld {
     const obsById = this.obsById;
 
     if (map.id !== 'skeld') {
-      // Animate any scan pads, reactor cores, and admin tables on MIRA / Polus / Airship
+      // Animate Polus, MIRA HQ, and Airship machines & landmarks
+      if (map.id === 'polus') {
+        for (const nx of [21.8, 30.2]) {
+          const fl = reduced ? 1 : 0.8 + 0.2 * Math.sin(t * 20 + nx);
+          a.poly([nx * tile - 9, 1.15 * tile, nx * tile, (0.35 - 0.15 * fl) * tile, nx * tile + 9, 1.15 * tile]).fill({
+            color: '#38bdf8',
+            alpha: 0.72,
+          });
+        }
+      }
+
       for (const task of map.tasks) {
         if (task.type === 'scan') {
           const mx = task.x * tile;
@@ -1259,23 +1698,99 @@ export class PixiWorld {
             .stroke({ color: '#34d399', width: 2.5, alpha: 0.9 });
         }
       }
+
       if (map.adminTable) {
         const ax = map.adminTable.x * tile;
         const ay = map.adminTable.y * tile;
-        for (let d = 0; d < 3; d += 1) {
+        for (let d = 0; d < 4; d += 1) {
           if (reduced || Math.floor(t * 2 + d) % 3 !== 0) {
-            a.circle(ax - 10 + d * 10, ay + (d % 2 === 0 ? -3 : 4), 2.3).fill({
+            a.circle(ax - 15 + d * 10, ay + (d % 2 === 0 ? -4 : 4), 2.3).fill({
               color: '#4ade80',
             });
           }
         }
       }
+
       for (const obs of map.obstacles ?? []) {
-        if (obs.kind === 'reactor-core' && obs.shape === 'rect') {
-          const rx = (obs.x + (obs.w ?? 2) / 2) * tile;
-          const ry = (obs.y + (obs.h ?? 2) / 2) * tile;
-          a.circle(rx, ry, 14 + pulse * 4).fill({ color: '#38bdf8', alpha: 0.35 * pulse });
-          a.circle(rx, ry, 8).fill({ color: '#7dd3fc' });
+        if (obs.shape === 'circle') {
+          const cx = obs.x * tile;
+          const cy = obs.y * tile;
+          if (obs.kind === 'gunner-station') {
+            a.circle(cx, cy, 18).stroke({ color: '#34d399', width: 1.5, alpha: 0.55 });
+            a.moveTo(cx, cy)
+              .lineTo(cx + Math.cos(spin * 0.7) * 18, cy + Math.sin(spin * 0.7) * 18)
+              .stroke({ color: '#4ade80', width: 2.4, alpha: 0.9 });
+          } else if (obs.kind === 'shields-core') {
+            const glowCol = map.id === 'airship' ? '#fb7185' : '#60a5fa';
+            a.circle(cx, cy, 10 * pulse + 3).fill({ color: glowCol, alpha: 0.4 });
+          } else if (obs.kind === 'o2-tree') {
+            a.circle(cx, cy, 14).stroke({ color: '#4ade80', width: 1.4, alpha: 0.35 * pulse });
+          }
+          continue;
+        }
+
+        const ox = obs.x * tile;
+        const oy = obs.y * tile;
+        const ow = (obs.w ?? 2) * tile;
+        const oh = (obs.h ?? 2) * tile;
+        const cx = ox + ow / 2;
+        const cy = oy + oh / 2;
+
+        if (obs.kind === 'reactor-core') {
+          a.circle(cx, cy, 14 + pulse * 4).fill({ color: '#38bdf8', alpha: 0.35 * pulse });
+          a.circle(cx, cy, 8).fill({ color: '#7dd3fc' });
+          for (let b = 0; b < 3; b += 1) {
+            const ang = spin + (b * Math.PI * 2) / 3;
+            a.circle(cx + Math.cos(ang) * 15, cy + Math.sin(ang) * 15, 2.3).fill({ color: '#e0f2fe' });
+          }
+        } else if (obs.kind === 'engine-core') {
+          a.circle(cx, cy, 20).fill({ color: '#141d24' }).stroke({ color: '#f59e0b', width: 1.8 });
+          for (let b = 0; b < 4; b += 1) {
+            const ang = spin + (b * Math.PI) / 2;
+            a.moveTo(cx, cy).lineTo(cx + Math.cos(ang) * 17, cy + Math.sin(ang) * 17).stroke({ color: '#94a3b8', width: 3.4 });
+          }
+          a.circle(cx, cy, 7).fill({ color: '#fbbf24', alpha: 0.85 * pulse });
+        } else if (obs.kind === 'generator') {
+          a.rect(ox + 10, cy - 3, (ow - 20) * (0.4 + 0.55 * pulse), 6).fill({ color: '#facc15', alpha: 0.85 });
+        } else if (obs.kind === 'lava-pit') {
+          for (let b = 0; b < 5; b += 1) {
+            const bx = ox + 24 + ((b * 37) % Math.max(24, ow - 48));
+            const by = oy + 22 + ((b * 29) % Math.max(20, oh - 44));
+            const br = 4 + ((t * 4 + b) % 5);
+            a.circle(bx, by, br).fill({ color: '#fde047', alpha: 0.72 * pulse });
+          }
+        } else if (obs.kind === 'specimen-tanks') {
+          const step = (ow - 16) / 4;
+          for (let i = 0; i < 4; i += 1) {
+            const tx = ox + 10 + i * step + (step - 6) / 2;
+            const by = oy + oh - 10 - ((t * 14 + i * 9) % Math.max(10, oh - 20));
+            a.circle(tx, by, 2.4).fill({ color: '#a5f3fc', alpha: 0.85 });
+          }
+        } else if (obs.kind === 'vitals-panel') {
+          const cols = ['#ef4444', '#38bdf8', '#22c55e', '#facc15'];
+          for (let i = 0; i < 4; i += 1) {
+            const vx = ox + 12 + i * 13;
+            const beat = reduced || Math.floor(t * 3 + i) % 2 === 0;
+            a.circle(vx, cy, 3.2).fill({ color: cols[i]!, alpha: beat ? 0.95 : 0.35 });
+          }
+        } else if (obs.kind === 'weather-node') {
+          for (let b = 0; b < 3; b += 1) {
+            const ang = spin * 1.4 + (b * Math.PI * 2) / 3;
+            a.moveTo(cx, cy).lineTo(cx + Math.cos(ang) * 14, cy + Math.sin(ang) * 14).stroke({ color: '#38bdf8', width: 2 });
+            a.circle(cx + Math.cos(ang) * 14, cy + Math.sin(ang) * 14, 2.8).fill({ color: '#e2e8f0' });
+          }
+        } else if (obs.kind === 'scrubber') {
+          const bubbleY = cy + 6 - ((t * 15) % 14);
+          a.circle(cx - 8, bubbleY, 2.4).fill({ color: '#6ee7b7', alpha: 0.85 });
+          a.circle(cx + 8, bubbleY + 3, 2.0).fill({ color: '#6ee7b7', alpha: 0.75 });
+        } else if (obs.kind === 'desk') {
+          const screens = Math.max(2, Math.floor(ow / 34));
+          for (let s = 0; s < screens; s += 1) {
+            const sx = ox + 15 + s * 30;
+            if (reduced || Math.floor(t * 2 + s) % 3 !== 0) {
+              a.circle(sx, cy, 2.2).fill({ color: '#4ade80' });
+            }
+          }
         }
       }
       return;
@@ -1557,6 +2072,65 @@ export class PixiWorld {
           width: isCurrent ? 2.8 : 1.6,
           alpha: isCurrent ? 0.95 : 0.75,
         });
+      }
+    }
+
+    // Active sabotage station highlight + directional objective chevrons around self
+    const selfPlayer = this.snapshot.players.find((p) => p.id === this.snapshot.selfId);
+    const selfNode = selfPlayer ? this.actorNodes.get(selfPlayer.id) : undefined;
+    const originX = selfNode ? selfNode.lastPos.x : selfPlayer?.x;
+    const originY = selfNode ? selfNode.lastPos.y : selfPlayer?.y;
+
+    const drawChevronToward = (tx: number, ty: number, distFromSelf: number, color: string, alpha: number) => {
+      if (originX === undefined || originY === undefined) return;
+      const dx = tx - originX;
+      const dy = ty - originY;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 76) return;
+      const ang = Math.atan2(dy, dx);
+      const ax = originX + Math.cos(ang) * distFromSelf;
+      const ay = originY + Math.sin(ang) * distFromSelf;
+      const tipX = ax + Math.cos(ang) * 9;
+      const tipY = ay + Math.sin(ang) * 9;
+      const leftX = ax + Math.cos(ang + 2.45) * 7.5;
+      const leftY = ay + Math.sin(ang + 2.45) * 7.5;
+      const rightX = ax + Math.cos(ang - 2.45) * 7.5;
+      const rightY = ay + Math.sin(ang - 2.45) * 7.5;
+      g.poly([tipX, tipY, leftX, leftY, ax, ay, rightX, rightY])
+        .fill({ color, alpha })
+        .stroke({ color: '#090d10', width: 1.4, alpha: alpha * 0.9 });
+    };
+
+    if (this.snapshot.sabotageActive) {
+      const station = getSabotageStation(map, this.snapshot.sabotageKind ?? 'lights');
+      const stx = station.x * tile;
+      const sty = station.y * tile;
+      g.circle(stx, sty, 17 + pulse * 7).stroke({
+        color: '#ef4444',
+        width: 2.6,
+        alpha: 0.9 * pulse,
+      });
+      g.circle(stx, sty, 6.5).fill({ color: '#ef4444', alpha: 0.85 * pulse });
+      drawChevronToward(stx, sty, 48, '#ef4444', 0.92 * pulse);
+    }
+
+    if (!this.snapshot.isImpostor && originX !== undefined && originY !== undefined) {
+      const remaining = map.tasks.filter(
+        (t) =>
+          this.snapshot.assignedTasks.includes(t.id) &&
+          !this.snapshot.completedTasks.includes(t.id),
+      );
+      let nearestTask: (typeof remaining)[number] | null = null;
+      let nearestDist = Infinity;
+      for (const t of remaining) {
+        const d = Math.hypot(t.x * tile - originX, t.y * tile - originY);
+        if (d < nearestDist) {
+          nearestDist = d;
+          nearestTask = t;
+        }
+      }
+      if (nearestTask) {
+        drawChevronToward(nearestTask.x * tile, nearestTask.y * tile, 40, themeUi.accent, 0.88);
       }
     }
   }
@@ -2053,7 +2627,7 @@ export class PixiWorld {
       this.drawAnimatedMachines(map.tileSize);
     }
 
-    const overlayKey = `${this.activeMapKey}|${this.activeThemeId}|${this.snapshot.assignedTasks.join(',')}|${this.snapshot.completedTasks.join(',')}|${this.snapshot.sabotageActive}|${this.snapshot.isImpostor}|${this.snapshot.ventId ?? ''}|${Boolean(this.snapshot.camsActive)}|${Boolean(this.snapshot.highContrastOutlines)}|${reduced}`;
+    const overlayKey = `${this.activeMapKey}|${this.activeThemeId}|${this.snapshot.assignedTasks.join(',')}|${this.snapshot.completedTasks.join(',')}|${this.snapshot.sabotageActive}|${this.snapshot.sabotageKind ?? ''}|${this.snapshot.isImpostor}|${this.snapshot.ventId ?? ''}|${Boolean(this.snapshot.camsActive)}|${Boolean(this.snapshot.highContrastOutlines)}|${reduced}`;
     if (
       overlayKey !== this.lastOverlayKey ||
       (!reduced && this.animTime - this.lastOverlayDrawAt >= 50)
@@ -2292,6 +2866,19 @@ export class PixiWorld {
       const movedDist = Math.hypot(node.lastPos.x - prevX, node.lastPos.y - prevY);
       if (movedDist > 0.35 && !isVentedSelf) {
         node.walkPhase += movedDist * 0.16;
+        if (isSelf && player.alive && !reduced && now - this.lastFootstepAt > 140) {
+          this.lastFootstepAt = now;
+          this.fxParticles.push({
+            x: node.lastPos.x + (Math.random() - 0.5) * 8,
+            y: node.lastPos.y + 13,
+            vx: (Math.random() - 0.5) * 14,
+            vy: -8 - Math.random() * 10,
+            life: 0,
+            maxLife: 340,
+            size: 2.8,
+            color: map.environment === 'snow' ? '#e2e8f0' : '#94a3b8',
+          });
+        }
       } else {
         node.walkPhase = 0;
       }
@@ -2352,15 +2939,50 @@ export class PixiWorld {
       }
     }
 
+    // Update atmospheric particles, footsteps & task bursts
+    this.fxLayer.clear();
+    if (!reduced) {
+      if (this.fxParticles.length < 36 && map.environment === 'snow' && Math.random() < 0.35) {
+        this.fxParticles.push({
+          x: Math.random() * pixelWidth(map),
+          y: -16,
+          vx: -14 + Math.random() * 10,
+          vy: 34 + Math.random() * 24,
+          life: 0,
+          maxLife: 4500,
+          size: 1.8 + Math.random() * 1.4,
+          color: '#f1f5f9',
+        });
+      }
+      const nextParticles: typeof this.fxParticles = [];
+      for (const pt of this.fxParticles) {
+        pt.life += deltaMs;
+        if (pt.life >= pt.maxLife) continue;
+        pt.x += (pt.vx * deltaMs) / 1000;
+        pt.y += (pt.vy * deltaMs) / 1000;
+        const alpha = (1 - pt.life / pt.maxLife) * 0.62;
+        this.fxLayer.circle(pt.x, pt.y, pt.size).fill({ color: pt.color, alpha });
+        nextParticles.push(pt);
+      }
+      this.fxParticles = nextParticles;
+    } else if (this.fxParticles.length > 0) {
+      this.fxParticles = [];
+    }
+
     const self = this.snapshot.players.find((player) => player.id === this.snapshot.selfId);
-    if (self) {
+    const spectated =
+      self && !self.alive && this.snapshot.spectateId
+        ? this.snapshot.players.find((player) => player.id === this.snapshot.spectateId && player.alive)
+        : undefined;
+    const camTarget = spectated ?? self;
+    if (camTarget) {
       const baseScale = this.snapshot.phase === 'lobby'
         ? Math.min(this.app.screen.width / 640, this.app.screen.height / 460, 1.45)
         : Math.min(this.app.screen.width / 760, this.app.screen.height / 520, 1.3);
       this.world.scale.set(Math.max(baseScale, 0.58));
-      const selfNode = this.actorNodes.get(self.id);
-      const camX = selfNode ? selfNode.lastPos.x : self.x;
-      const camY = selfNode ? selfNode.lastPos.y : self.y;
+      const targetNode = this.actorNodes.get(camTarget.id);
+      const camX = targetNode ? targetNode.lastPos.x : camTarget.x;
+      const camY = targetNode ? targetNode.lastPos.y : camTarget.y;
       this.world.position.set(
         this.app.screen.width / 2 - camX * this.world.scale.x,
         this.app.screen.height / 2 - camY * this.world.scale.y,
@@ -2374,14 +2996,17 @@ export class PixiWorld {
 
     this.darkness.visible = true;
     const worldTheme = (this.snapshot.theme ?? THEMES['aegis-orbital']).world;
-    const darknessKey = `${this.activeMapKey}|${this.activeThemeId}|${this.snapshot.sabotageActive ? 1 : 0}`;
+    const isLightsDark =
+      this.snapshot.sabotageActive &&
+      (!this.snapshot.sabotageKind || this.snapshot.sabotageKind === 'lights');
+    const darknessKey = `${this.activeMapKey}|${this.activeThemeId}|${isLightsDark ? 1 : 0}`;
     if (darknessKey !== this.lastDarknessKey) {
       this.lastDarknessKey = darknessKey;
       this.darkness
         .clear()
         .rect(-360, -280, pixelWidth(map) + 720, pixelHeight(map) + 560)
         .fill({
-          color: this.snapshot.sabotageActive ? worldTheme.sabotageDarkness : worldTheme.darknessColor,
+          color: isLightsDark ? worldTheme.sabotageDarkness : worldTheme.darknessColor,
           alpha: 0.78,
         });
     }

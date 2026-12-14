@@ -13,11 +13,11 @@
   "powerSwitch": {
     "room": "office",
     "x": 45.2,
-    "y": 16.8
+    "y": 16.4
   },
   "securityTerminal": {
     "room": "locker",
-    "x": 27.6,
+    "x": 27.8,
     "y": 29.0
   },
   "adminTable": {
@@ -55,6 +55,9 @@
     { "x": 18.0, "y": 44.2 },
     { "x": 2.5, "y": 42.2 }
   ],
+  "thrusters": [
+    { "x": 4.0, "y": 36.0, "h": 3.4 }
+  ],
   "rooms": [
     { "id": "launchpad", "name": "Launchpad", "x": 4, "y": 31, "w": 10, "h": 10, "accent": "#f59e0b", "floorStyle": "hazard" },
     { "id": "medbay", "name": "MedBay", "x": 18, "y": 26, "w": 6, "h": 7, "accent": "#2dd4bf", "floorStyle": "medbay" },
@@ -62,6 +65,7 @@
     { "id": "communications", "name": "Comms", "x": 19, "y": 38, "w": 6, "h": 5, "accent": "#c084fc", "floorStyle": "metal" },
     { "id": "reactor", "name": "Reactor", "x": 20, "y": 12, "w": 7, "h": 8, "accent": "#38bdf8", "floorStyle": "hazard" },
     { "id": "laboratory", "name": "Laboratory", "x": 28, "y": 11, "w": 7, "h": 7, "accent": "#818cf8", "floorStyle": "medbay" },
+    { "id": "decon", "name": "Decontamination", "x": 27, "y": 18, "w": 6, "h": 3, "accent": "#38bdf8", "floorStyle": "medbay" },
     { "id": "greenhouse", "name": "Greenhouse", "x": 36, "y": 4, "w": 11, "h": 9, "accent": "#4ade80", "floorStyle": "o2" },
     { "id": "office", "name": "Office", "x": 44, "y": 14, "w": 7, "h": 6, "accent": "#fbbf24", "floorStyle": "metal" },
     { "id": "admin", "name": "Admin", "x": 44, "y": 21, "w": 7, "h": 6, "accent": "#a3e635", "floorStyle": "admin" },
@@ -96,24 +100,59 @@
   ],
   "walls": [],
   "obstacles": [
+    { "id": "obs-mira-launch-shuttle", "room": "launchpad", "kind": "engine-core", "shape": "rect", "x": 4.4, "y": 31.6, "w": 2.2, "h": 4.2, "blocksVision": true },
+    { "id": "obs-mira-launch-console", "room": "launchpad", "kind": "counter", "shape": "rect", "x": 9.2, "y": 31.3, "w": 2.8, "h": 0.9, "blocksVision": false },
+    { "id": "obs-mira-launch-drums", "room": "launchpad", "kind": "drum", "shape": "rect", "x": 4.6, "y": 38.8, "w": 2.1, "h": 1.1, "blocksVision": false },
+
+    { "id": "obs-mira-med-beds", "room": "medbay", "kind": "bed", "shape": "rect", "x": 18.4, "y": 26.6, "w": 1.3, "h": 3.4, "blocksVision": false },
+    { "id": "obs-mira-med-analyzer", "room": "medbay", "kind": "analyzer", "shape": "rect", "x": 18.4, "y": 31.0, "w": 1.8, "h": 1.1, "blocksVision": false },
+
+    { "id": "obs-mira-sec-desk", "room": "locker", "kind": "desk", "shape": "rect", "x": 26.6, "y": 27.2, "w": 2.6, "h": 0.95, "blocksVision": false },
+    { "id": "obs-mira-lockers-w", "room": "locker", "kind": "server-rack", "shape": "rect", "x": 25.2, "y": 31.2, "w": 0.95, "h": 3.8, "blocksVision": false },
+    { "id": "obs-mira-lockers-e", "room": "locker", "kind": "server-rack", "shape": "rect", "x": 29.85, "y": 31.2, "w": 0.95, "h": 3.8, "blocksVision": false },
+
+    { "id": "obs-mira-comms-desk", "room": "communications", "kind": "desk", "shape": "rect", "x": 20.0, "y": 41.5, "w": 3.8, "h": 1.0, "blocksVision": false },
+    { "id": "obs-mira-comms-stool", "room": "communications", "kind": "seat", "shape": "circle", "x": 21.8, "y": 40.7, "r": 0.38, "blocksVision": false },
+
+    { "id": "obs-mira-reactor", "room": "reactor", "kind": "reactor-core", "shape": "rect", "x": 20.5, "y": 13.5, "w": 2.0, "h": 4.6, "blocksVision": true },
+    { "id": "obs-mira-reactor-pedestal", "room": "reactor", "kind": "counter", "shape": "rect", "x": 22.8, "y": 15.1, "w": 0.65, "h": 1.4, "blocksVision": false },
+
+    { "id": "obs-mira-lab-bench", "room": "laboratory", "kind": "analyzer", "shape": "rect", "x": 29.4, "y": 11.4, "w": 3.2, "h": 1.3, "blocksVision": false },
+    { "id": "obs-mira-lab-crystal", "room": "laboratory", "kind": "shields-core", "shape": "circle", "x": 33.4, "y": 14.0, "r": 0.85, "blocksVision": false },
+
+    { "id": "obs-mira-green-planter", "room": "greenhouse", "kind": "scrubber", "shape": "rect", "x": 40.3, "y": 5.0, "w": 2.4, "h": 2.0, "blocksVision": false },
+    { "id": "obs-mira-green-bed-w", "room": "greenhouse", "kind": "planter", "shape": "rect", "x": 37.0, "y": 9.2, "w": 2.4, "h": 2.0, "blocksVision": false },
+    { "id": "obs-mira-green-bed-e", "room": "greenhouse", "kind": "planter", "shape": "rect", "x": 43.6, "y": 9.2, "w": 2.4, "h": 2.0, "blocksVision": false },
+
+    { "id": "obs-mira-office-desk", "room": "office", "kind": "desk", "shape": "rect", "x": 46.8, "y": 14.3, "w": 3.4, "h": 1.1, "blocksVision": false },
+    { "id": "obs-mira-office-breaker", "room": "office", "kind": "counter", "shape": "rect", "x": 44.2, "y": 14.4, "w": 0.85, "h": 1.6, "blocksVision": false },
+
+    { "id": "obs-mira-admin-tbl", "room": "admin", "kind": "admin-table", "shape": "rect", "x": 46.4, "y": 23.2, "w": 2.2, "h": 1.5, "blocksVision": false },
+    { "id": "obs-mira-admin-card", "room": "admin", "kind": "counter", "shape": "rect", "x": 49.8, "y": 22.8, "w": 0.85, "h": 2.2, "blocksVision": false },
+
     { "id": "obs-mira-cafe-table", "room": "cafeteria", "kind": "emergency-table", "shape": "circle", "x": 50.0, "y": 33.0, "r": 1.35, "blocksVision": false },
-    { "id": "obs-mira-reactor", "room": "reactor", "kind": "reactor-core", "shape": "rect", "x": 20.6, "y": 13.5, "w": 1.8, "h": 4.2, "blocksVision": true },
-    { "id": "obs-mira-admin-tbl", "room": "admin", "kind": "admin-table", "shape": "rect", "x": 46.5, "y": 23.2, "w": 2.0, "h": 1.5, "blocksVision": false },
-    { "id": "obs-mira-med-beds", "room": "medbay", "kind": "bed", "shape": "rect", "x": 18.6, "y": 26.8, "w": 1.3, "h": 3.2, "blocksVision": false },
-    { "id": "obs-mira-green-planter", "room": "greenhouse", "kind": "scrubber", "shape": "rect", "x": 40.5, "y": 5.5, "w": 2.2, "h": 2.0, "blocksVision": false }
+    { "id": "obs-mira-cafe-nw", "room": "cafeteria", "kind": "dining-table", "shape": "circle", "x": 46.1, "y": 29.8, "r": 0.58, "blocksVision": false },
+    { "id": "obs-mira-cafe-ne", "room": "cafeteria", "kind": "dining-table", "shape": "circle", "x": 53.9, "y": 29.8, "r": 0.58, "blocksVision": false },
+    { "id": "obs-mira-cafe-sw", "room": "cafeteria", "kind": "dining-table", "shape": "circle", "x": 46.1, "y": 36.1, "r": 0.58, "blocksVision": false },
+    { "id": "obs-mira-cafe-vending", "room": "cafeteria", "kind": "counter", "shape": "rect", "x": 48.8, "y": 28.15, "w": 2.4, "h": 0.65, "blocksVision": false },
+    { "id": "obs-mira-cafe-chute", "room": "cafeteria", "kind": "counter", "shape": "rect", "x": 54.4, "y": 28.15, "w": 1.2, "h": 0.65, "blocksVision": false },
+
+    { "id": "obs-mira-storage-crates", "room": "storage", "kind": "crate", "shape": "rect", "x": 41.4, "y": 40.0, "w": 2.1, "h": 1.6, "blocksVision": true },
+    { "id": "obs-mira-balcony-turret", "room": "balcony", "kind": "gunner-station", "shape": "circle", "x": 56.2, "y": 41.2, "r": 0.85, "blocksVision": false },
+    { "id": "obs-mira-balcony-weather", "room": "balcony", "kind": "weather-node", "shape": "rect", "x": 50.2, "y": 41.4, "w": 1.8, "h": 1.0, "blocksVision": false }
   ],
   "tasks": [
-    { "id": "mira-fuel", "name": "Fuel Launchpad shuttle", "room": "launchpad", "type": "fuel", "x": 6.4, "y": 33.0 },
-    { "id": "mira-scan", "name": "Submit MedBay scan", "room": "medbay", "type": "scan", "x": 21.8, "y": 28.5 },
-    { "id": "mira-comms", "name": "Tune Comms frequency", "room": "communications", "type": "comms", "x": 21.8, "y": 40.8 },
-    { "id": "mira-reactor", "name": "Start Reactor sequence", "room": "reactor", "type": "sequence", "x": 24.4, "y": 15.6 },
-    { "id": "mira-lab", "name": "Assemble Lab crystal", "room": "laboratory", "type": "calibrate", "x": 31.5, "y": 13.5 },
+    { "id": "mira-fuel", "name": "Fuel Launchpad shuttle", "room": "launchpad", "type": "fuel", "x": 7.4, "y": 33.4 },
+    { "id": "mira-scan", "name": "Submit MedBay scan", "room": "medbay", "type": "scan", "x": 21.8, "y": 28.8 },
+    { "id": "mira-comms", "name": "Tune Comms frequency", "room": "communications", "type": "comms", "x": 21.8, "y": 39.8 },
+    { "id": "mira-reactor", "name": "Start Reactor sequence", "room": "reactor", "type": "sequence", "x": 24.4, "y": 15.8 },
+    { "id": "mira-lab", "name": "Assemble Lab crystal", "room": "laboratory", "type": "calibrate", "x": 31.6, "y": 14.0 },
     { "id": "mira-o2", "name": "Clean Greenhouse filter", "room": "greenhouse", "type": "o2filter", "x": 38.2, "y": 6.4 },
     { "id": "mira-office-dl", "name": "Download Office logs", "room": "office", "type": "download", "pairGroup": "mira-data", "x": 48.2, "y": 16.5 },
-    { "id": "mira-admin-card", "name": "Enter Admin ID code", "room": "admin", "type": "card", "x": 49.4, "y": 24.0 },
-    { "id": "mira-cafe-chute", "name": "Empty Cafeteria trash", "room": "cafeteria", "type": "chute", "x": 54.0, "y": 29.8 },
-    { "id": "mira-storage-wires", "name": "Fix Storage wiring", "room": "storage", "type": "wires", "x": 43.2, "y": 42.2 },
-    { "id": "mira-balcony-asteroids", "name": "Clear Balcony meteors", "room": "balcony", "type": "asteroids", "x": 55.5, "y": 41.0 },
+    { "id": "mira-admin-card", "name": "Enter Admin ID code", "room": "admin", "type": "card", "x": 49.0, "y": 24.0 },
+    { "id": "mira-cafe-chute", "name": "Empty Cafeteria trash", "room": "cafeteria", "type": "chute", "x": 54.4, "y": 29.4 },
+    { "id": "mira-storage-wires", "name": "Fix Storage wiring", "room": "storage", "type": "wires", "x": 44.2, "y": 42.2 },
+    { "id": "mira-balcony-asteroids", "name": "Clear Balcony meteors", "room": "balcony", "type": "asteroids", "x": 54.6, "y": 41.2 },
     { "id": "mira-locker-ul", "name": "Upload Locker telemetry", "room": "locker", "type": "chart", "pairGroup": "mira-data", "x": 27.6, "y": 34.4 }
   ],
   "vents": [
@@ -121,11 +160,11 @@
     { "id": "mvent-medbay", "room": "medbay", "x": 22.2, "y": 31.2, "links": ["mvent-launch", "mvent-locker"] },
     { "id": "mvent-locker", "room": "locker", "x": 28.0, "y": 28.2, "links": ["mvent-medbay", "mvent-admin"] },
     { "id": "mvent-reactor", "room": "reactor", "x": 24.8, "y": 13.5, "links": ["mvent-launch", "mvent-lab"] },
-    { "id": "mvent-lab", "room": "laboratory", "x": 33.0, "y": 15.6, "links": ["mvent-reactor", "mvent-green"] },
+    { "id": "mvent-lab", "room": "laboratory", "x": 33.0, "y": 16.0, "links": ["mvent-reactor", "mvent-green"] },
     { "id": "mvent-green", "room": "greenhouse", "x": 44.8, "y": 6.2, "links": ["mvent-lab", "mvent-office"] },
     { "id": "mvent-office", "room": "office", "x": 48.8, "y": 18.2, "links": ["mvent-green", "mvent-admin"] },
     { "id": "mvent-admin", "room": "admin", "x": 45.8, "y": 25.4, "links": ["mvent-office", "mvent-locker", "mvent-balcony"] },
-    { "id": "mvent-balcony", "room": "balcony", "x": 56.2, "y": 40.5, "links": ["mvent-admin", "mvent-cafe"] },
+    { "id": "mvent-balcony", "room": "balcony", "x": 54.0, "y": 40.5, "links": ["mvent-admin", "mvent-cafe"] },
     { "id": "mvent-cafe", "room": "cafeteria", "x": 54.0, "y": 36.2, "links": ["mvent-balcony"] }
   ],
   "cameras": [

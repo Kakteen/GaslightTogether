@@ -43,18 +43,40 @@
   } = $props();
 
   let nowMs = $state(Date.now());
+  let splashVisible = $state(true);
   let chatLogEl: HTMLDivElement | undefined = $state();
   let timer: number | undefined;
+  let splashTimer: number | undefined;
+
+  const QUICK_PHRASES = [
+    'Where?',
+    'Who?',
+    'Saw them vent!',
+    'Doing tasks',
+    'With me',
+    'Skip vote',
+  ];
 
   onMount(() => {
     timer = window.setInterval(() => {
       nowMs = Date.now();
     }, 250);
+    splashTimer = window.setTimeout(() => {
+      splashVisible = false;
+    }, 1150);
   });
 
   onDestroy(() => {
     if (timer !== undefined) window.clearInterval(timer);
+    if (splashTimer !== undefined) window.clearTimeout(splashTimer);
   });
+
+  function sendQuickPhrase(phrase: string) {
+    if (!selfAlive) return;
+    chatDraft = phrase;
+    const synthetic = { preventDefault: () => {} } as SubmitEvent;
+    onSendChat(synthetic);
+  }
 
   const visibleChat = $derived(chat.filter((line) => line.channel === 'crew'));
   const secondsLeft = $derived(Math.max(0, Math.ceil((meetingInfo.endsAt - nowMs) / 1000)));
@@ -81,6 +103,12 @@
 </script>
 
 <div class="meeting-backdrop">
+  {#if splashVisible && meetingInfo.phase === 'discussion'}
+    <div class="meeting-splash" class:body-report={meetingInfo.kind === 'body'} role="status">
+      <strong>{meetingInfo.kind === 'body' ? 'DEAD BODY REPORTED' : 'EMERGENCY MEETING'}</strong>
+      <span>Called by {meetingInfo.reporterName}</span>
+    </div>
+  {/if}
   <div class="meeting-tablet" role="dialog" aria-modal="true" aria-labelledby="meeting-heading">
     <header class="meeting-head">
       <div class="meeting-title-wrap">
@@ -253,6 +281,13 @@
           {/each}
         </div>
         {#if selfAlive}
+          <div class="quick-chat-row" role="group" aria-label="Quick chat callouts">
+            {#each QUICK_PHRASES as phrase (phrase)}
+              <button type="button" class="quick-chip" onclick={() => sendQuickPhrase(phrase)}>
+                {phrase}
+              </button>
+            {/each}
+          </div>
           <form onsubmit={onSendChat}>
             <input
               bind:value={chatDraft}
@@ -279,6 +314,43 @@
     display: grid;
     place-items: center;
     padding: 16px;
+  }
+  .meeting-splash {
+    position: fixed;
+    top: 22px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 26;
+    display: grid;
+    justify-items: center;
+    gap: 2px;
+    padding: 10px 26px;
+    border: 2px solid #facc15;
+    border-radius: 12px;
+    background: rgba(15, 23, 42, 0.96);
+    color: #fef08a;
+    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.72);
+    pointer-events: none;
+    animation: splash-pop 240ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .meeting-splash.body-report {
+    border-color: #ef4444;
+    background: rgba(45, 9, 12, 0.96);
+    color: #fecaca;
+  }
+  .meeting-splash strong {
+    font-family: var(--display);
+    font-size: 18px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+  }
+  .meeting-splash span {
+    font-size: 12px;
+    color: #e2e8f0;
+  }
+  @keyframes splash-pop {
+    from { opacity: 0; transform: translate(-50%, -14px) scale(0.94); }
+    to { opacity: 1; transform: translate(-50%, 0) scale(1); }
   }
   .meeting-tablet {
     width: min(100%, 960px);
@@ -565,12 +637,33 @@
     color: var(--muted);
     text-align: center;
   }
+  .quick-chat-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+  }
+  .quick-chip {
+    min-height: 28px;
+    padding: 0 9px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--surface-alt);
+    color: var(--text);
+    font-size: 11.5px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .quick-chip:hover {
+    border-color: var(--acid);
+    color: var(--acid);
+  }
   .meeting-chat form {
     display: flex;
     gap: 8px;
-    margin-top: 10px;
-    padding-top: 10px;
-    border-top: 1px solid var(--line);
+    margin-top: 8px;
   }
   .meeting-chat input {
     min-width: 0;

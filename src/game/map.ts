@@ -3,7 +3,7 @@ import dropshipMapData from '../maps/dropship.json';
 import miraMapData from '../maps/mira.json';
 import polusMapData from '../maps/polus.json';
 import mapData from '../maps/station.json';
-import type { MapId, Vec2 } from './types';
+import type { MapId, SabotageKind, Vec2 } from './types';
 
 export interface Rect {
   x: number;
@@ -69,6 +69,20 @@ export type ObstacleKind =
   | 'seat'
   | 'shields-core'
   | 'capacitor'
+  | 'vitals-panel'
+  | 'boiler-tank'
+  | 'o2-tree'
+  | 'specimen-tanks'
+  | 'lava-pit'
+  | 'snow-rock'
+  | 'weather-node'
+  | 'telescope'
+  | 'planter'
+  | 'gold-crate'
+  | 'brig-cells'
+  | 'weapons-rack'
+  | 'couch'
+  | 'bench'
   | (string & {});
 
 export interface MapObstacle {
@@ -152,7 +166,7 @@ export const MAP_OPTIONS: MapOption[] = [
   {
     id: 'polus',
     name: 'Polus',
-    subtitle: 'Frozen research outpost with wide snowy courtyard',
+    subtitle: 'Frozen outpost with Lava Pit, Lab, Specimen & Office',
     roomCount: POLUS_MAP.rooms.length,
     accent: '#60a5fa',
     environment: 'snow',
@@ -175,6 +189,77 @@ export function getMapById(id?: string | null): GameMap {
   if (id === 'dropship') return DROPSHIP_MAP;
   if (isMapId(id)) return MAPS[id];
   return STATION_MAP;
+}
+
+export function isSabotageKind(value: unknown): value is SabotageKind {
+  return value === 'lights' || value === 'reactor' || value === 'o2';
+}
+
+export interface SabotageStation {
+  kind: SabotageKind;
+  label: string;
+  actionLabel: string;
+  room: string;
+  x: number;
+  y: number;
+}
+
+export function getSabotageStation(map: GameMap, kind: SabotageKind): SabotageStation {
+  if (kind === 'reactor') {
+    const reactorTask =
+      map.tasks.find(
+        (t) =>
+          t.id === 'reactor-keypad' ||
+          t.id === 'mira-reactor' ||
+          t.id === 'polus-lab-drill' ||
+          t.id === 'polus-lab-scan' ||
+          t.id === 'air-cockpit-chart',
+      ) ?? map.tasks[0]!;
+    return {
+      kind: 'reactor',
+      label:
+        map.id === 'polus'
+          ? 'Seismic Stabilizers'
+          : map.id === 'airship'
+            ? 'Avert Crash Course'
+            : 'Reactor Meltdown',
+      actionLabel:
+        map.id === 'polus'
+          ? 'Reset Stabilizer'
+          : map.id === 'airship'
+            ? 'Avert Crash'
+            : 'Stabilize Reactor',
+      room: reactorTask.room,
+      x: reactorTask.x,
+      y: reactorTask.y,
+    };
+  }
+  if (kind === 'o2') {
+    const o2Task =
+      map.tasks.find(
+        (t) =>
+          t.id === 'o2-sequence' ||
+          t.id === 'mira-o2' ||
+          t.id === 'polus-o2-canister' ||
+          t.id === 'air-records-o2',
+      ) ?? map.tasks[map.tasks.length - 1]!;
+    return {
+      kind: 'o2',
+      label: 'Oxygen Depletion',
+      actionLabel: 'Restore O2',
+      room: o2Task.room,
+      x: o2Task.x,
+      y: o2Task.y,
+    };
+  }
+  return {
+    kind: 'lights',
+    label: 'Lights Sabotage',
+    actionLabel: 'Fix Lights',
+    room: map.powerSwitch.room,
+    x: map.powerSwitch.x,
+    y: map.powerSwitch.y,
+  };
 }
 
 export function nearCustomizeLaptop(pos: Vec2): boolean {

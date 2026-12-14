@@ -123,3 +123,70 @@ export function saveProgression(
   }
   return normalized;
 }
+
+export const PLAYER_STATS_STORAGE_KEY = 'gaslighttogether-stats-v1';
+
+export interface CareerStats {
+  matchesPlayed: number;
+  crewWins: number;
+  impostorWins: number;
+  tasksCompleted: number;
+  gamesSurvived: number;
+}
+
+export function createEmptyCareerStats(): CareerStats {
+  return {
+    matchesPlayed: 0,
+    crewWins: 0,
+    impostorWins: 0,
+    tasksCompleted: 0,
+    gamesSurvived: 0,
+  };
+}
+
+export function loadCareerStats(
+  storage: StorageLike | null = getDefaultStorage(),
+): CareerStats {
+  try {
+    const raw = storage?.getItem(PLAYER_STATS_STORAGE_KEY);
+    if (!raw) return createEmptyCareerStats();
+    const obj = JSON.parse(raw) as Partial<CareerStats>;
+    const cleanNum = (v: unknown) =>
+      typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0;
+    return {
+      matchesPlayed: cleanNum(obj.matchesPlayed),
+      crewWins: cleanNum(obj.crewWins),
+      impostorWins: cleanNum(obj.impostorWins),
+      tasksCompleted: cleanNum(obj.tasksCompleted),
+      gamesSurvived: cleanNum(obj.gamesSurvived),
+    };
+  } catch {
+    return createEmptyCareerStats();
+  }
+}
+
+export function recordCareerMatch(
+  params: {
+    didWin: boolean;
+    role: 'crew' | 'impostor' | null;
+    tasksCompleted: number;
+    survived: boolean;
+  },
+  storage: StorageLike | null = getDefaultStorage(),
+): CareerStats {
+  const current = loadCareerStats(storage);
+  const next: CareerStats = {
+    matchesPlayed: current.matchesPlayed + 1,
+    crewWins: current.crewWins + (params.didWin && params.role !== 'impostor' ? 1 : 0),
+    impostorWins: current.impostorWins + (params.didWin && params.role === 'impostor' ? 1 : 0),
+    tasksCompleted: current.tasksCompleted + Math.max(0, Math.floor(params.tasksCompleted)),
+    gamesSurvived: current.gamesSurvived + (params.survived ? 1 : 0),
+  };
+  try {
+    storage?.setItem(PLAYER_STATS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota/privacy failures.
+  }
+  return next;
+}
+
