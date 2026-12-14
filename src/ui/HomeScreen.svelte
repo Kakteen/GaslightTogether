@@ -20,9 +20,11 @@
     status,
     publicLobbies,
     isFullscreen,
+    selectedMapId = 'skeld',
     onChooseColor,
     onConnect,
     onStartDemo,
+    onSelectMap,
     onOpenCustomize,
     onOpenCosmicubes,
     onOpenSettings,
@@ -38,9 +40,11 @@
     status: string;
     publicLobbies: PublicListing[];
     isFullscreen: boolean;
+    selectedMapId?: MapId;
     onChooseColor: (swatch: string) => void;
     onConnect: (host: boolean, requested?: string) => void;
     onStartDemo: () => void;
+    onSelectMap?: (mapId: MapId) => void;
     onOpenCustomize: () => void;
     onOpenCosmicubes: () => void;
     onOpenSettings: () => void;
@@ -48,8 +52,9 @@
     onToggleFullscreen: () => void;
   } = $props();
 
-  let previewMapId = $state<MapId>('skeld');
+  let previewMapId = $derived<MapId>(selectedMapId);
   let showSchematicOverlay = $state(true);
+
   const previewMap = $derived(MAPS[previewMapId]);
   const previewOption = $derived(
     MAP_OPTIONS.find((opt) => opt.id === previewMapId) ?? MAP_OPTIONS[0]!,
@@ -235,7 +240,10 @@
               class="map-tab"
               class:selected={previewMapId === opt.id}
               style={`--accent:${opt.accent}`}
-              onclick={() => (previewMapId = opt.id)}
+              onclick={() => {
+                previewMapId = opt.id;
+                onSelectMap?.(opt.id);
+              }}
             >
               {opt.name}
             </button>

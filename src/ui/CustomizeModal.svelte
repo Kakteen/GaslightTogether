@@ -54,8 +54,13 @@
     onClose: () => void;
   } = $props();
 
-  let activeTab = $derived<CustomizeTab>(initialTab);
+  let activeTab = $state<CustomizeTab>('color');
   let lockedHint = $state<{ item: CosmeticItem; cubeId: string; cubeName: string; costPods: number } | null>(null);
+
+  $effect(() => {
+    activeTab = initialTab;
+    lockedHint = null;
+  });
 
   const activeCube = $derived(getCosmicube(progression.activeCubeId));
   const activePods = $derived(
@@ -138,8 +143,12 @@
       <div class="terminal-brand">
         <span class="terminal-led" aria-hidden="true"></span>
         <div>
-          <p class="terminal-eyebrow">Dropship Laptop · Wardrobe &amp; Match Setup</p>
-          <h2 id="custom-title">Customize Crewmate</h2>
+          <p class="terminal-eyebrow">
+            {activeTab === 'game' ? 'Dropship Terminal · Match Setup' : 'Dropship Laptop · Wardrobe & Match Setup'}
+          </p>
+          <h2 id="custom-title">
+            {activeTab === 'game' ? 'Map & Match Rules' : 'Customize Crewmate'}
+          </h2>
         </div>
       </div>
 
@@ -165,7 +174,7 @@
       </div>
     </header>
 
-    <div class="terminal-body">
+    <div class="terminal-body" class:game-tab-open={activeTab === 'game'}>
       <aside class="preview-pane">
         <div class="preview-stage">
           <div class="stage-spotlight" style={`--suit:${color}`}></div>
@@ -522,6 +531,8 @@
   }
   .custom-terminal {
     width: min(100%, 960px);
+    max-width: 100%;
+    min-width: 0;
     height: min(650px, 92vh);
     display: flex;
     flex-direction: column;
@@ -630,8 +641,9 @@
   .terminal-body {
     flex: 1;
     min-height: 0;
+    min-width: 0;
     display: grid;
-    grid-template-columns: 270px 1fr;
+    grid-template-columns: 270px minmax(0, 1fr);
   }
   .preview-pane {
     padding: 18px;
@@ -688,6 +700,8 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
+    min-width: 0;
+    overflow: hidden;
   }
   .terminal-tabs {
     display: flex;
@@ -988,22 +1002,56 @@
     font-weight: 600;
   }
   @media (max-width: 780px) {
+    .custom-backdrop {
+      padding: 8px;
+    }
+    .custom-terminal {
+      height: min(760px, 94vh);
+    }
+    .terminal-head {
+      padding: 10px 12px;
+      gap: 8px;
+    }
     .terminal-body {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, 1fr);
+    }
+    .terminal-body.game-tab-open .preview-pane {
+      display: none;
     }
     .preview-pane {
       border-right: 0;
       border-bottom: 1px solid var(--line);
+      padding: 10px 12px;
       flex-direction: row;
       flex-wrap: wrap;
       align-items: center;
+      gap: 10px;
     }
     .preview-stage {
-      width: 110px;
-      height: 110px;
+      width: 82px;
+      height: 82px;
     }
     .loadout-summary {
       display: none;
+    }
+    .terminal-tabs {
+      flex-wrap: wrap;
+      padding: 8px 12px 6px;
+      gap: 5px;
+    }
+    .tab-btn {
+      min-height: 32px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      font-size: 12px;
+    }
+    .tab-btn.active {
+      border-color: var(--acid);
+    }
+    .catalog-scroll {
+      padding: 12px;
     }
     .map-cards,
     .rules-grid {

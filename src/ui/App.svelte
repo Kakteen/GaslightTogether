@@ -294,7 +294,7 @@
   }
 
   function handleUpdateGameSettings(nextSettings: GameSettings, nextPrivate?: boolean) {
-    gameSettings = nextSettings;
+    gameSettings = { ...DEFAULT_SETTINGS, ...nextSettings };
     if (typeof nextPrivate === 'boolean') privateRoom = nextPrivate;
     if (isHost && simulation?.getState()?.phase === 'lobby') {
       simulation.syncLobbyRoster(players);
@@ -1947,6 +1947,10 @@
             onStartGame={startGame}
             onToggleReady={toggleReady}
             onSendChat={sendChat}
+            onSelectMap={(mapId) => {
+              if (!isHost) return;
+              handleUpdateGameSettings({ ...gameSettings, mapId }, privateRoom);
+            }}
             onOpenCustomize={(tab = 'color') => openCustomize(tab)}
             onOpenCosmicubes={() => openCosmicubes()}
             onOpenSettings={() => openSettings('themes')}
@@ -2474,9 +2478,11 @@
       {status}
       {publicLobbies}
       {isFullscreen}
+      selectedMapId={gameSettings.mapId}
       onChooseColor={chooseHomeColor}
       onConnect={connect}
       onStartDemo={startDemoLobby}
+      onSelectMap={(mapId) => (gameSettings = { ...gameSettings, mapId })}
       onOpenCustomize={() => openCustomize('color')}
       onOpenCosmicubes={() => openCosmicubes()}
       onOpenSettings={() => openSettings('themes')}
@@ -2515,6 +2521,10 @@
           onStartGame={startGame}
           onToggleReady={toggleReady}
           onSendChat={sendChat}
+          onSelectMap={(mapId) => {
+            if (!isHost) return;
+            handleUpdateGameSettings({ ...gameSettings, mapId }, privateRoom);
+          }}
           onOpenCustomize={(tab = 'color') => openCustomize(tab)}
           onOpenCosmicubes={() => openCosmicubes()}
           onOpenSettings={() => openSettings('themes')}
