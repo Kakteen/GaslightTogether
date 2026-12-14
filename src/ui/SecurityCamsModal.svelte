@@ -1,19 +1,24 @@
 <script lang="ts">
-  import { STATION_MAP } from '../game/map';
+  import { getMapById, roomNameById } from '../game/map';
+  import type { MapId } from '../game/types';
   import type { CamFeedView } from '../net/protocol';
 
   let {
+    mapId = 'skeld',
     feeds,
     sabotageActive,
     onClose,
   }: {
+    mapId?: MapId;
     feeds: CamFeedView[];
     sabotageActive: boolean;
     onClose: () => void;
   } = $props();
 
   let focusedCamId = $state<string | null>(null);
-  const tile = STATION_MAP.tileSize;
+  const map = $derived(getMapById(mapId));
+  const tile = $derived(map.tileSize);
+  const powerRoomName = $derived(roomNameById(map, map.powerSwitch.room));
 
   const displayFeeds = $derived(
     focusedCamId ? feeds.filter((feed) => feed.id === focusedCamId) : feeds,
@@ -48,15 +53,17 @@
   >
     <header class="cams-head">
       <div>
-        <p class="eyebrow">SECURITY SURVEILLANCE · 4 CORRIDOR FEEDS</p>
-        <h3 id="cams-title">Station CCTV Monitors</h3>
+        <p class="eyebrow">{map.name} Surveillance · {feeds.length} Corridor Feeds</p>
+        <h3 id="cams-title">Security CCTV Monitors</h3>
       </div>
       <div class="head-actions">
         {#if focusedCamId}
-          <button class="mode-btn" onclick={() => (focusedCamId = null)}>QUAD VIEW</button>
+          <button type="button" class="mode-btn" onclick={() => (focusedCamId = null)}>
+            Quad View
+          </button>
         {/if}
-        <button class="close-btn" aria-label="Close security cameras" onclick={onClose}>
-          CLOSE (E)
+        <button type="button" class="close-btn" aria-label="Close security cameras" onclick={onClose}>
+          Close (E)
         </button>
       </div>
     </header>
@@ -72,12 +79,12 @@
           class="cam-feed"
           class:sabotaged={sabotageActive}
           onclick={() => (focusedCamId = focusedCamId === feed.id ? null : feed.id)}
-          title={focusedCamId ? 'Return to 4-camera grid' : `Focus ${feed.label}`}
+          title={focusedCamId ? 'Return to camera grid' : `Focus ${feed.label}`}
         >
           <div class="cam-hud-top">
-            <span class="rec-dot"><i></i> REC · {feed.label.toUpperCase()}</span>
+            <span class="rec-dot"><i></i> REC · {feed.label}</span>
             <span class="cam-count">
-              {sabotageActive ? 'NO SIGNAL' : `${feed.players.length} VISIBLE`}
+              {sabotageActive ? 'No signal' : `${feed.players.length} visible`}
             </span>
           </div>
 
@@ -95,7 +102,7 @@
               fill="#0a1216"
             />
 
-            {#each STATION_MAP.walkable as rect, idx (`walk-${idx}`)}
+            {#each map.walkable as rect, idx (`walk-${idx}`)}
               <rect
                 x={rect.x * tile}
                 y={rect.y * tile}
@@ -107,7 +114,7 @@
               />
             {/each}
 
-            {#each STATION_MAP.rooms as room (room.id)}
+            {#each map.rooms as room (room.id)}
               <rect
                 x={room.x * tile}
                 y={room.y * tile}
@@ -121,7 +128,6 @@
               />
             {/each}
 
-            <!-- Wall-mounted camera FOV ring -->
             <circle
               {cx}
               {cy}
@@ -132,7 +138,7 @@
               stroke-dasharray="8 8"
               stroke-width="2"
             />
-            {#each (STATION_MAP.cameras ?? []).filter((c) => c.id === feed.id) as camDef (camDef.id)}
+            {#each (map.cameras ?? []).filter((c) => c.id === feed.id) as camDef (camDef.id)}
               <circle
                 cx={camDef.mountX * tile}
                 cy={camDef.mountY * tile}
@@ -214,8 +220,8 @@
 
           {#if sabotageActive}
             <div class="static-overlay">
-              <span>CAMERA FEED INTERRUPTED</span>
-              <small>RESTORE POWER IN ELECTRICAL</small>
+              <span>Camera Feed Interrupted</span>
+              <small>Restore power in {powerRoomName}</small>
             </div>
           {/if}
         </button>
@@ -239,7 +245,7 @@
     width: min(100%, 960px);
     padding: 18px 20px 20px;
     border: 1px solid var(--line);
-    border-radius: 14px;
+    border-radius: 15px;
     background: var(--panel);
     color: var(--text);
     box-shadow: 0 28px 90px rgba(0, 0, 0, 0.65);
@@ -251,10 +257,17 @@
     gap: 12px;
     margin-bottom: 14px;
   }
+  .eyebrow {
+    margin: 0 0 2px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--acid);
+  }
   .cams-head h3 {
     margin: 0;
     font-family: var(--display);
-    font-size: 22px;
+    font-size: 21px;
+    font-weight: 800;
     color: var(--text-strong);
   }
   .head-actions {
@@ -264,14 +277,18 @@
   .mode-btn,
   .close-btn {
     min-height: 36px;
-    padding: 6px 12px;
-    border-radius: 8px;
+    padding: 0 13px;
+    border-radius: 9px;
     border: 1px solid var(--line);
     background: var(--surface);
     color: var(--text-strong);
-    font-family: var(--mono);
-    font-size: 11px;
+    font-size: 12.5px;
     font-weight: 600;
+  }
+  .mode-btn:hover,
+  .close-btn:hover {
+    border-color: var(--acid);
+    color: var(--acid);
   }
   .cams-grid {
     display: grid;
@@ -284,7 +301,7 @@
   .cam-feed {
     position: relative;
     padding: 0;
-    border: 1px solid var(--line-strong, var(--line));
+    border: 1px solid var(--line);
     border-radius: 10px;
     background: #080f13;
     overflow: hidden;
@@ -310,7 +327,7 @@
     align-items: center;
     pointer-events: none;
     font-family: var(--mono);
-    font-size: 10px;
+    font-size: 10.5px;
     font-weight: 700;
     color: #e2e8f0;
     text-shadow: 0 1px 4px #000;
@@ -329,11 +346,11 @@
     animation: rec-blink 1.1s infinite;
   }
   .cam-count {
-    padding: 2px 6px;
-    border-radius: 4px;
-    background: rgba(8, 15, 20, 0.72);
-    border: 1px solid rgba(148, 163, 184, 0.25);
-    font-size: 9.5px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: rgba(8, 15, 20, 0.76);
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    font-size: 10.5px;
   }
   .static-overlay {
     position: absolute;
@@ -350,12 +367,12 @@
     text-align: center;
     gap: 4px;
     color: #fca5a5;
-    font-family: var(--mono);
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 700;
   }
   .static-overlay small {
-    font-size: 10px;
+    font-size: 11.5px;
+    font-weight: 500;
     color: #cbd5e1;
   }
   @keyframes rec-blink {

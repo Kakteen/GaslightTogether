@@ -1,5 +1,14 @@
 <script lang="ts">
-  import { THEMES, type AppPreferences, type ThemeId, type TouchPadMode } from './themes';
+  import {
+    DEFAULT_TOUCH_CONFIG,
+    THEMES,
+    type AppPreferences,
+    type ThemeId,
+    type TouchControlConfig,
+    type TouchControlStyle,
+    type TouchHandedness,
+    type TouchPadMode,
+  } from './themes';
   import { playUiTone } from './sound';
   import type { LobbyDiagnostics } from '../net/lobby';
   import {
@@ -61,9 +70,22 @@
     if (!next.muted) playUiTone(540);
   }
 
-  function setTouchMode(mode: TouchPadMode) {
+  function updateTouch<K extends keyof TouchControlConfig>(key: K, value: TouchControlConfig[K]) {
+    const nextTouch = { ...prefs.touch, [key]: value };
+    onUpdatePrefs({
+      ...prefs,
+      touchPadMode: nextTouch.mode,
+      touch: nextTouch,
+    });
+  }
+
+  function resetTouchDefaults() {
     playUiTone(520);
-    onUpdatePrefs({ ...prefs, touchPadMode: mode });
+    onUpdatePrefs({
+      ...prefs,
+      touchPadMode: DEFAULT_TOUCH_CONFIG.mode,
+      touch: { ...DEFAULT_TOUCH_CONFIG },
+    });
   }
 
   function saveNetworkForm() {
@@ -126,12 +148,19 @@
     aria-labelledby="settings-title"
     tabindex="-1"
     onclick={(event) => event.stopPropagation()}
-    onkeydown={(event) => event.stopPropagation()}
+    onkeydown={(event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      event.stopPropagation();
+    }}
   >
     <header class="settings-head">
       <div>
-        <p class="eyebrow">PREFERENCES</p>
-        <h3 id="settings-title">Settings & Network</h3>
+        <h3 id="settings-title">Settings</h3>
+        <p class="head-sub">Visual themes, audio, touch ergonomics, and network relays</p>
       </div>
       <button class="close-btn" aria-label="Close settings" onclick={onClose}>×</button>
     </header>
@@ -143,7 +172,7 @@
         class:active={activeTab === 'themes'}
         onclick={() => (activeTab = 'themes')}
       >
-        Themes
+        Appearance
       </button>
       <button
         role="tab"
@@ -159,7 +188,7 @@
         class:active={activeTab === 'controls'}
         onclick={() => (activeTab = 'controls')}
       >
-        Controls
+        Touch & Controls
       </button>
       <button
         role="tab"
@@ -173,8 +202,8 @@
 
     <div class="settings-body">
       {#if activeTab === 'themes'}
-        <p class="section-note">Select a visual theme applied to both the interface and station deck.</p>
-        <div class="theme-grid">
+        <p class="section-note">Choose a palette for both the interface and the station deck.</p>
+        <div class="theme-list">
           {#each themeList as theme (theme.id)}
             <button
               class="theme-card"
@@ -190,12 +219,12 @@
                 <strong>{theme.name}</strong>
                 <small>{theme.subtitle}</small>
               </div>
-              <span class="theme-state">{prefs.theme === theme.id ? 'ACTIVE' : 'SELECT'}</span>
+              <span class="theme-state">{prefs.theme === theme.id ? 'Active' : 'Apply'}</span>
             </button>
           {/each}
         </div>
       {:else if activeTab === 'audio'}
-        <div class="setting-group">
+        <div class="setting-list">
           <div class="setting-row">
             <div>
               <strong>Master Audio</strong>
@@ -206,14 +235,14 @@
               class:on={!prefs.muted}
               onclick={() => togglePref('muted')}
             >
-              {prefs.muted ? 'MUTED' : 'ENABLED'}
+              {prefs.muted ? 'Muted' : 'Enabled'}
             </button>
           </div>
 
           <div class="setting-slider-row">
             <label for="settings-volume">
-              <span>SFX & UI Volume</span>
-              <strong>{Math.round(volume * 100)}%</strong>
+              <span>Sound Effects Volume</span>
+              <strong class="mono-num">{Math.round(volume * 100)}%</strong>
             </label>
             <div class="slider-controls">
               <input
@@ -225,7 +254,7 @@
                 value={volume}
                 oninput={(e) => onUpdateVolume(Number((e.target as HTMLInputElement).value))}
               />
-              <button class="test-tone" onclick={() => playUiTone(660, 0.14)}>Test</button>
+              <button class="subtle-btn" onclick={() => playUiTone(660, 0.14)}>Test</button>
             </div>
           </div>
 
@@ -239,72 +268,269 @@
               class:on={prefs.showRoomLabels}
               onclick={() => togglePref('showRoomLabels')}
             >
-              {prefs.showRoomLabels ? 'SHOWN' : 'HIDDEN'}
+              {prefs.showRoomLabels ? 'Shown' : 'Hidden'}
             </button>
           </div>
 
           <div class="setting-row">
             <div>
               <strong>High-Contrast Character Outlines</strong>
-              <small>Thicker crisp borders on crewmates and task beacons</small>
+              <small>Crisper borders on crewmates and task beacons</small>
             </div>
             <button
               class="toggle-btn"
               class:on={prefs.highContrastOutlines}
               onclick={() => togglePref('highContrastOutlines')}
             >
-              {prefs.highContrastOutlines ? 'ON' : 'OFF'}
+              {prefs.highContrastOutlines ? 'On' : 'Off'}
             </button>
           </div>
 
           <div class="setting-row">
             <div>
               <strong>Reduced Motion</strong>
-              <small>Minimize walk bobbing, ghost float, and task pulse</small>
+              <small>Minimize walk bobbing, ghost float, and screen animations</small>
             </div>
             <button
               class="toggle-btn"
               class:on={prefs.reducedMotion}
               onclick={() => togglePref('reducedMotion')}
             >
-              {prefs.reducedMotion ? 'ON' : 'OFF'}
+              {prefs.reducedMotion ? 'On' : 'Off'}
             </button>
           </div>
-
-          <div class="setting-row">
+        </div>
+      {:else if activeTab === 'controls'}
+        <div class="controls-stack">
+          <div class="section-header-row">
             <div>
-              <strong>Virtual Joystick</strong>
-              <small>Floating analog thumbstick in the bottom-left corner</small>
+              <h4>Touch Controls</h4>
+              <p class="section-note compact">Customize thumbstick layout, size, deadzone, and opacity for phones or tablets.</p>
             </div>
-            <div class="segmented">
-              {#each ['auto', 'always', 'off'] as mode (mode)}
-                <button
-                  class:active={prefs.touchPadMode === mode}
-                  onclick={() => setTouchMode(mode as TouchPadMode)}
-                >
-                  {mode.toUpperCase()}
-                </button>
-              {/each}
+            <button class="subtle-btn" onclick={resetTouchDefaults}>Reset Touch</button>
+          </div>
+
+          <div class="touch-preview-stage" aria-label="Live touch layout preview">
+            <div class="preview-header-bar">
+              <span>Cafeteria</span>
+              <span>Tasks 2/5</span>
+            </div>
+            {#if prefs.touch.mode !== 'off'}
+              {@const rightStick = prefs.touch.handedness === 'right-stick'}
+              <div
+                class="preview-stick"
+                class:right-side={rightStick}
+                class:is-dpad={prefs.touch.style === 'dpad'}
+                style={`transform:scale(${prefs.touch.stickScale});opacity:${prefs.touch.opacity}`}
+              >
+                {#if prefs.touch.style === 'dpad'}
+                  <span>+</span>
+                {:else}
+                  <i></i>
+                {/if}
+              </div>
+              <div
+                class="preview-actions"
+                class:left-side={rightStick}
+                style={`transform:scale(${prefs.touch.buttonScale});opacity:${prefs.touch.opacity}`}
+              >
+                <span>Use</span>
+                <span>Report</span>
+              </div>
+            {:else}
+              <div class="preview-off-note">On-screen touch controls disabled</div>
+            {/if}
+          </div>
+
+          <div class="setting-list">
+            <div class="setting-row">
+              <div>
+                <strong>Visibility</strong>
+                <small>Auto detects touch screens; Always On shows controls on desktop too</small>
+              </div>
+              <div class="segmented">
+                {#each [['auto', 'Auto'], ['always', 'Always'], ['off', 'Off']] as [val, label] (val)}
+                  <button
+                    class:active={prefs.touch.mode === val}
+                    onclick={() => {
+                      playUiTone(520);
+                      updateTouch('mode', val as TouchPadMode);
+                    }}
+                  >
+                    {label}
+                  </button>
+                {/each}
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <strong>Movement Input Style</strong>
+                <small>Floating anchors wherever your thumb lands; D-Pad snaps 8 ways</small>
+              </div>
+              <div class="segmented">
+                {#each [['dynamic', 'Floating'], ['fixed', 'Fixed'], ['dpad', 'D-Pad']] as [val, label] (val)}
+                  <button
+                    class:active={prefs.touch.style === val}
+                    onclick={() => {
+                      playUiTone(520);
+                      updateTouch('style', val as TouchControlStyle);
+                    }}
+                  >
+                    {label}
+                  </button>
+                {/each}
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <strong>Handedness Layout</strong>
+                <small>Swap movement control and action buttons left or right</small>
+              </div>
+              <div class="segmented">
+                {#each [['left-stick', 'Stick Left'], ['right-stick', 'Stick Right']] as [val, label] (val)}
+                  <button
+                    class:active={prefs.touch.handedness === val}
+                    onclick={() => {
+                      playUiTone(520);
+                      updateTouch('handedness', val as TouchHandedness);
+                    }}
+                  >
+                    {label}
+                  </button>
+                {/each}
+              </div>
+            </div>
+
+            <div class="slider-pair-grid">
+              <div class="setting-slider-row">
+                <label for="touch-stick-scale">
+                  <span>Stick / D-Pad Size</span>
+                  <strong class="mono-num">{Math.round(prefs.touch.stickScale * 100)}%</strong>
+                </label>
+                <input
+                  id="touch-stick-scale"
+                  type="range"
+                  min="0.75"
+                  max="1.35"
+                  step="0.05"
+                  value={prefs.touch.stickScale}
+                  oninput={(e) => updateTouch('stickScale', Number((e.target as HTMLInputElement).value))}
+                />
+              </div>
+
+              <div class="setting-slider-row">
+                <label for="touch-btn-scale">
+                  <span>Action Buttons Size</span>
+                  <strong class="mono-num">{Math.round(prefs.touch.buttonScale * 100)}%</strong>
+                </label>
+                <input
+                  id="touch-btn-scale"
+                  type="range"
+                  min="0.75"
+                  max="1.35"
+                  step="0.05"
+                  value={prefs.touch.buttonScale}
+                  oninput={(e) => updateTouch('buttonScale', Number((e.target as HTMLInputElement).value))}
+                />
+              </div>
+
+              <div class="setting-slider-row">
+                <label for="touch-opacity">
+                  <span>Control Opacity</span>
+                  <strong class="mono-num">{Math.round(prefs.touch.opacity * 100)}%</strong>
+                </label>
+                <input
+                  id="touch-opacity"
+                  type="range"
+                  min="0.4"
+                  max="1"
+                  step="0.05"
+                  value={prefs.touch.opacity}
+                  oninput={(e) => updateTouch('opacity', Number((e.target as HTMLInputElement).value))}
+                />
+              </div>
+
+              <div class="setting-slider-row">
+                <label for="touch-deadzone">
+                  <span>Center Deadzone</span>
+                  <strong class="mono-num">{prefs.touch.deadzone} px</strong>
+                </label>
+                <input
+                  id="touch-deadzone"
+                  type="range"
+                  min="4"
+                  max="20"
+                  step="1"
+                  value={prefs.touch.deadzone}
+                  oninput={(e) => updateTouch('deadzone', Number((e.target as HTMLInputElement).value))}
+                />
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <strong>Haptic Feedback</strong>
+                <small>Subtle vibration pulse when engaging touch controls on supported devices</small>
+              </div>
+              <button
+                class="toggle-btn"
+                class:on={prefs.touch.haptics}
+                onclick={() => updateTouch('haptics', !prefs.touch.haptics)}
+              >
+                {prefs.touch.haptics ? 'On' : 'Off'}
+              </button>
+            </div>
+          </div>
+
+          <div class="shortcuts-section">
+            <h4>Keyboard Shortcuts</h4>
+            <div class="shortcuts-grid">
+              <div class="shortcut-row">
+                <kbd>W A S D</kbd>
+                <span>Move crewmate or fly as ghost</span>
+              </div>
+              <div class="shortcut-row">
+                <kbd>E</kbd>
+                <span>Use task, cams, admin map, or emergency button</span>
+              </div>
+              <div class="shortcut-row">
+                <kbd>V</kbd>
+                <span>Enter or exit vent as Impostor</span>
+              </div>
+              <div class="shortcut-row">
+                <kbd>Tab</kbd>
+                <span>Toggle station schematic map</span>
+              </div>
+              <div class="shortcut-row">
+                <kbd>F</kbd>
+                <span>Toggle fullscreen view</span>
+              </div>
+              <div class="shortcut-row">
+                <kbd>Esc</kbd>
+                <span>Close active panel or modal</span>
+              </div>
             </div>
           </div>
         </div>
-      {:else if activeTab === 'network'}
-        <div class="setting-group">
+      {:else}
+        <div class="setting-list">
           <div class="setting-row">
             <div>
               <strong>Live Connection</strong>
-              <small>
+              <small class="mono-num">
                 {#if demoMode}
-                  Solo Demo (local simulation · 0 ms)
+                  Solo Practice (local simulation · 0 ms)
                 {:else if diagnostics}
                   Transport: {diagnostics.mode.toUpperCase()} · Ping: {rttMs !== null ? `${Math.round(rttMs)} ms` : 'Syncing…'} · Open relays: {diagnostics.openRelays}/{diagnostics.endpoints.length}
                 {:else}
-                  Not currently in a multiplayer room
+                  Not currently connected to a multiplayer room
                 {/if}
               </small>
             </div>
             {#if diagnostics && !demoMode && onReconnect}
-              <button class="test-tone" onclick={onReconnect}>Reconnect</button>
+              <button class="subtle-btn" onclick={onReconnect}>Reconnect</button>
             {/if}
           </div>
 
@@ -330,18 +556,18 @@
           <div class="setting-row">
             <div>
               <strong>Prefer Encrypted Relay Fallback</strong>
-              <small>Skip direct WebRTC P2P when UDP traffic is blocked by Wi-Fi firewalls</small>
+              <small>Bypass direct WebRTC P2P when UDP traffic is blocked by Wi-Fi firewalls</small>
             </div>
             <button
               class="toggle-btn"
               class:on={preferRelay}
               onclick={() => (preferRelay = !preferRelay)}
             >
-              {preferRelay ? 'ON' : 'AUTO'}
+              {preferRelay ? 'Forced On' : 'Auto'}
             </button>
           </div>
 
-          <div class="net-card">
+          <div class="net-field">
             <label class="net-label" for="custom-relays-input">
               <strong>Custom Relay URLs (optional)</strong>
               <small>One wss:// Nostr relay or MQTT WebSocket broker per line, stored in your browser only.</small>
@@ -354,7 +580,7 @@
             ></textarea>
           </div>
 
-          <div class="net-card">
+          <div class="net-field">
             <div class="net-label">
               <strong>Custom TURN / STUN Server (optional)</strong>
               <small>For strict NATs, enter your own TCP/TLS port-443 TURN server (never uploaded or shared).</small>
@@ -368,13 +594,13 @@
               />
               <input
                 type="text"
-                placeholder="TURN username"
+                placeholder="Username"
                 aria-label="TURN username"
                 bind:value={turnUsername}
               />
               <input
                 type="password"
-                placeholder="TURN credential"
+                placeholder="Credential"
                 aria-label="TURN credential"
                 bind:value={turnCredential}
               />
@@ -386,43 +612,8 @@
           {/if}
 
           <div class="net-actions">
-            <button class="test-tone" onclick={resetNetworkForm}>Reset Defaults</button>
+            <button class="subtle-btn" onclick={resetNetworkForm}>Reset Defaults</button>
             <button class="toggle-btn on" onclick={saveNetworkForm}>Save & Apply</button>
-          </div>
-        </div>
-      {:else}
-        <div class="controls-list">
-          <div class="control-item">
-            <kbd>W A S D</kbd> / <kbd>Arrows</kbd>
-            <span>Move crewmate or fly as a ghost</span>
-          </div>
-          <div class="control-item">
-            <kbd>Touch Joystick</kbd>
-            <span>Drag the analog thumbstick to steer on touch screens</span>
-          </div>
-          <div class="control-item">
-            <kbd>E</kbd>
-            <span>Use tasks, vents, Security Cams, Admin tracker, or Emergency button</span>
-          </div>
-          <div class="control-item">
-            <kbd>V</kbd>
-            <span>Quick-toggle vents as Impostor when near a grate</span>
-          </div>
-          <div class="control-item">
-            <kbd>Tab</kbd>
-            <span>Toggle the 14-room interactive Station Map</span>
-          </div>
-          <div class="control-item">
-            <kbd>F</kbd>
-            <span>Toggle Fullscreen Mission Mode</span>
-          </div>
-          <div class="control-item">
-            <kbd>Esc</kbd>
-            <span>Close active task, map, or settings modal</span>
-          </div>
-          <div class="control-item">
-            <kbd>Cafeteria Table</kbd>
-            <span>Stand near the central button to call an emergency meeting</span>
           </div>
         </div>
       {/if}
@@ -436,49 +627,62 @@
     inset: 0;
     z-index: 40;
     background: rgba(5, 9, 11, 0.78);
-    backdrop-filter: blur(6px);
+    backdrop-filter: blur(8px);
     display: grid;
     place-items: center;
     padding: 18px;
   }
   .settings-modal {
-    width: min(100%, 640px);
-    max-height: 88vh;
+    width: min(100%, 660px);
+    max-height: 88dvh;
     display: flex;
     flex-direction: column;
     border: 1px solid var(--line);
-    border-radius: 14px;
+    border-radius: 16px;
     background: var(--panel);
     color: var(--text);
-    box-shadow: 0 24px 90px rgba(0, 0, 0, 0.55);
+    box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55);
     overflow: hidden;
   }
   .settings-head {
     display: flex;
     justify-content: space-between;
     align-items: flex-start;
-    padding: 18px 22px 14px;
+    gap: 16px;
+    padding: 20px 24px 16px;
     border-bottom: 1px solid var(--line);
   }
   .settings-head h3 {
     margin: 0;
     font-family: var(--display);
     font-size: 22px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
     color: var(--text-strong);
+  }
+  .head-sub {
+    margin: 4px 0 0;
+    font-size: 13px;
+    color: var(--muted);
   }
   .close-btn {
     min-width: 40px;
     min-height: 40px;
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: 10px;
     background: var(--surface);
-    color: var(--text);
+    color: var(--text-strong);
     font-size: 20px;
+    line-height: 1;
+  }
+  .close-btn:hover {
+    border-color: var(--acid);
+    color: var(--acid);
   }
   .settings-tabs {
     display: flex;
     gap: 6px;
-    padding: 10px 22px;
+    padding: 10px 24px;
     border-bottom: 1px solid var(--line);
     background: var(--surface);
     overflow-x: auto;
@@ -490,38 +694,44 @@
     border-radius: 8px;
     background: transparent;
     color: var(--muted);
-    font-family: var(--mono);
-    font-size: 11px;
-    font-weight: 500;
+    font-size: 13px;
+    font-weight: 600;
     white-space: nowrap;
     flex-shrink: 0;
+  }
+  .settings-tabs button:hover:not(.active) {
+    color: var(--text-strong);
   }
   .settings-tabs button.active {
     background: var(--acid);
     color: var(--accent-text);
-    font-weight: 600;
   }
   .settings-body {
-    padding: 18px 22px 22px;
+    padding: 20px 24px 24px;
     overflow-y: auto;
   }
   .section-note {
     margin: 0 0 14px;
     font-size: 13px;
     color: var(--muted);
+    line-height: 1.45;
   }
-  .theme-grid {
+  .section-note.compact {
+    margin: 2px 0 0;
+  }
+  .theme-list {
     display: grid;
-    gap: 10px;
+    gap: 8px;
   }
   .theme-card {
     display: flex;
     align-items: center;
     gap: 14px;
     width: 100%;
+    min-height: 58px;
     padding: 12px 14px;
     border: 1px solid var(--line);
-    border-radius: 10px;
+    border-radius: 12px;
     background: var(--surface);
     color: var(--text);
     text-align: left;
@@ -558,6 +768,7 @@
   }
   .theme-meta strong {
     font-size: 14px;
+    font-weight: 600;
     color: var(--text-strong);
   }
   .theme-meta small {
@@ -565,47 +776,218 @@
     color: var(--muted);
   }
   .theme-state {
-    font-family: var(--mono);
-    font-size: 10px;
+    font-size: 12px;
+    font-weight: 600;
     color: var(--acid);
+    white-space: nowrap;
   }
-  .setting-group {
+  .setting-list {
     display: grid;
-    gap: 12px;
-  }
-  .setting-row,
-  .setting-slider-row,
-  .net-card {
-    padding: 12px 14px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--surface);
+    gap: 2px;
   }
   .setting-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 14px;
+    gap: 16px;
+    padding: 13px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .setting-row:last-child {
+    border-bottom: 0;
+  }
+  .setting-slider-row {
+    padding: 13px 0;
+    border-bottom: 1px solid var(--line);
   }
   .setting-row strong,
   .net-label strong {
     display: block;
-    font-size: 13px;
+    font-size: 14px;
+    font-weight: 600;
     color: var(--text-strong);
   }
   .setting-row small,
   .net-label small {
+    display: block;
+    margin-top: 2px;
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.4;
+  }
+  .mono-num {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .setting-slider-row label {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-strong);
+    margin-bottom: 8px;
+  }
+  .setting-slider-row label strong {
+    font-size: 12px;
+    color: var(--acid);
+  }
+  .setting-slider-row input[type='range'] {
+    width: 100%;
+    accent-color: var(--acid);
+  }
+  .slider-controls {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .slider-controls input {
+    flex: 1;
+  }
+  .slider-pair-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 20px;
+  }
+  .controls-stack {
+    display: grid;
+    gap: 16px;
+  }
+  .section-header-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .section-header-row h4,
+  .shortcuts-section h4 {
+    margin: 0;
+    font-family: var(--display);
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--text-strong);
+  }
+  .touch-preview-stage {
+    position: relative;
+    height: 142px;
+    border-radius: 12px;
+    border: 1px solid var(--line);
+    background: var(--input-bg);
+    overflow: hidden;
+  }
+  .preview-header-bar {
+    display: flex;
+    justify-content: space-between;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .preview-stick {
+    position: absolute;
+    left: 14px;
+    bottom: 12px;
+    width: 54px;
+    height: 54px;
+    border-radius: 50%;
+    border: 1.5px solid var(--line);
+    background: var(--surface);
+    display: grid;
+    place-items: center;
+    transform-origin: bottom left;
+    transition: transform 120ms ease, opacity 120ms ease;
+  }
+  .preview-stick.right-side {
+    left: auto;
+    right: 14px;
+    transform-origin: bottom right;
+  }
+  .preview-stick.is-dpad {
+    border-radius: 14px;
+    font-weight: 700;
+    font-size: 20px;
+    color: var(--acid);
+  }
+  .preview-stick i {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: var(--acid);
+  }
+  .preview-actions {
+    position: absolute;
+    right: 14px;
+    bottom: 12px;
+    display: flex;
+    gap: 8px;
+    transform-origin: bottom right;
+    transition: transform 120ms ease, opacity 120ms ease;
+  }
+  .preview-actions.left-side {
+    right: auto;
+    left: 14px;
+    transform-origin: bottom left;
+  }
+  .preview-actions span {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    border: 1.5px solid var(--acid);
+    background: var(--surface);
+    color: var(--text-strong);
+    font-size: 11px;
+    font-weight: 600;
+    display: grid;
+    place-items: center;
+  }
+  .preview-off-note {
+    height: calc(100% - 34px);
+    display: grid;
+    place-items: center;
     font-size: 12px;
     color: var(--muted);
   }
-  .net-card {
+  .shortcuts-section {
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+    display: grid;
+    gap: 10px;
+  }
+  .shortcuts-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 16px;
+  }
+  .shortcut-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 0;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .shortcut-row kbd {
+    padding: 3px 8px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--input-bg);
+    color: var(--text-strong);
+    font-family: var(--mono);
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .net-field {
+    padding: 13px 0;
+    border-bottom: 1px solid var(--line);
     display: grid;
     gap: 8px;
   }
-  .net-card textarea,
-  .net-card input {
+  .net-field textarea,
+  .net-field input {
     width: 100%;
-    padding: 8px 10px;
+    padding: 9px 12px;
     border: 1px solid var(--line);
     border-radius: 8px;
     background: var(--input-bg);
@@ -624,6 +1006,7 @@
     }
   }
   .endpoint-list {
+    margin: 8px 0;
     border: 1px solid var(--line);
     border-radius: 10px;
     background: var(--surface);
@@ -644,7 +1027,7 @@
   .endpoint-head {
     color: var(--muted);
     font-size: 10px;
-    padding-bottom: 4px;
+    padding-bottom: 6px;
     border-bottom: 1px solid var(--line);
   }
   .ep-url {
@@ -668,7 +1051,7 @@
     color: var(--text-strong);
   }
   .net-feedback {
-    margin: 0;
+    margin: 10px 0 0;
     font-size: 12px;
     color: var(--acid);
   }
@@ -676,57 +1059,29 @@
     display: flex;
     justify-content: flex-end;
     gap: 8px;
+    padding-top: 14px;
   }
-  .toggle-btn {
-    min-width: 88px;
+  .toggle-btn,
+  .subtle-btn {
     min-height: 36px;
-    padding: 6px 12px;
+    padding: 7px 14px;
     border: 1px solid var(--line);
     border-radius: 8px;
-    background: var(--surface-alt);
-    color: var(--muted);
-    font-family: var(--mono);
-    font-size: 10px;
+    background: var(--surface);
+    color: var(--text-strong);
+    font-size: 12px;
     font-weight: 600;
     white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .subtle-btn:hover {
+    border-color: var(--acid);
+    color: var(--acid);
   }
   .toggle-btn.on {
     border-color: var(--acid);
     background: var(--acid);
     color: var(--accent-text);
-  }
-  .setting-slider-row label {
-    display: flex;
-    justify-content: space-between;
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--text-strong);
-    margin-bottom: 8px;
-  }
-  .setting-slider-row label strong {
-    font-family: var(--mono);
-    color: var(--acid);
-    font-variant-numeric: tabular-nums;
-  }
-  .slider-controls {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-  }
-  .slider-controls input {
-    flex: 1;
-    accent-color: var(--acid);
-  }
-  .test-tone {
-    min-height: 36px;
-    padding: 6px 12px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--surface-alt);
-    color: var(--text);
-    font-family: var(--mono);
-    font-size: 11px;
-    white-space: nowrap;
   }
   .segmented {
     display: flex;
@@ -735,44 +1090,39 @@
     padding: 4px;
     border-radius: 8px;
     border: 1px solid var(--line);
+    flex-shrink: 0;
   }
   .segmented button {
     min-height: 30px;
-    padding: 4px 10px;
+    padding: 4px 11px;
     border: 0;
     border-radius: 6px;
     background: transparent;
     color: var(--muted);
-    font-family: var(--mono);
-    font-size: 10px;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
   }
   .segmented button.active {
     background: var(--acid);
     color: var(--accent-text);
-    font-weight: 600;
   }
-  .controls-list {
-    display: grid;
-    gap: 10px;
-  }
-  .control-item {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 12px 14px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--surface);
-    font-size: 13px;
-  }
-  .control-item kbd {
-    padding: 4px 8px;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    background: var(--input-bg);
-    color: var(--acid);
-    font-family: var(--mono);
-    font-size: 11px;
-    white-space: nowrap;
+
+  @media (max-width: 600px) {
+    .settings-head,
+    .settings-tabs,
+    .settings-body {
+      padding-left: 16px;
+      padding-right: 16px;
+    }
+    .setting-row {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 10px;
+    }
+    .slider-pair-grid,
+    .shortcuts-grid {
+      grid-template-columns: 1fr;
+    }
   }
 </style>

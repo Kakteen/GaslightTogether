@@ -18,20 +18,20 @@
   } = $props();
 
   const modeLabel = $derived.by(() => {
-    if (demoMode) return 'LOCAL';
+    if (demoMode) return 'Local';
     switch (transportMode) {
       case 'p2p':
         return 'P2P';
       case 'mqtt':
         return 'MQTT';
       case 'nostr':
-        return 'NOSTR';
+        return 'Nostr';
       case 'relay':
-        return 'RELAY';
+        return 'Relay';
       case 'offline':
-        return 'OFFLINE';
+        return 'Offline';
       default:
-        return 'SYNC';
+        return 'Sync';
     }
   });
 
@@ -53,18 +53,18 @@
   });
 
   const readoutText = $derived.by(() => {
-    if (demoMode) return '0 ms · LOCAL';
-    if (transportMode === 'offline') return 'OFFLINE';
+    if (demoMode) return '0 ms · Local';
+    if (transportMode === 'offline') return 'Offline';
     if (rttMs !== null) return `${Math.round(rttMs)} ms · ${modeLabel}`;
-    if (isHost && peerCount <= 1) return `HOST · ${modeLabel}`;
-    return `SYNC · ${modeLabel}`;
+    if (isHost && peerCount <= 1) return `Host · ${modeLabel}`;
+    return `Sync · ${modeLabel}`;
   });
 </script>
 
 <button
   type="button"
   class="ping-badge {quality}"
-  title="Connection & ping diagnostics — click to open Network settings"
+  title="Connection & ping diagnostics — open Network & TURN settings"
   aria-label={`Connection status ${readoutText}. Open network settings`}
   onclick={onClick}
 >
@@ -78,57 +78,58 @@
 
 <style>
   .ping-badge {
-    min-height: 34px;
-    padding: 6px 10px;
+    min-height: 36px;
+    padding: 0 11px;
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: 9px;
     background: var(--surface);
     color: var(--text-strong);
     display: inline-flex;
     align-items: center;
-    gap: 7px;
+    gap: 8px;
     font-family: var(--mono);
-    font-size: 10px;
+    font-size: 11.5px;
     font-weight: 600;
-    letter-spacing: 0.05em;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     flex-shrink: 0;
+    transition: border-color 140ms ease, background 140ms ease;
   }
   .ping-badge:hover {
     border-color: var(--acid);
+    background: var(--surface-alt);
   }
   .signal-bars {
     display: inline-flex;
     align-items: flex-end;
     gap: 2px;
-    height: 11px;
+    height: 12px;
   }
   .signal-bars i {
     display: block;
     width: 3px;
-    border-radius: 1px;
+    border-radius: 1.5px;
     background: var(--line);
   }
   .signal-bars i:nth-child(1) {
     height: 4px;
   }
   .signal-bars i:nth-child(2) {
-    height: 7px;
+    height: 8px;
   }
   .signal-bars i:nth-child(3) {
-    height: 11px;
+    height: 12px;
   }
   .ping-badge.good {
     color: var(--mint);
-    border-color: color-mix(in srgb, var(--mint) 42%, var(--line));
+    border-color: color-mix(in srgb, var(--mint) 40%, var(--line));
   }
   .ping-badge.good .signal-bars i.lit {
     background: var(--mint);
   }
   .ping-badge.fair {
     color: var(--acid);
-    border-color: color-mix(in srgb, var(--acid) 42%, var(--line));
+    border-color: color-mix(in srgb, var(--acid) 40%, var(--line));
   }
   .ping-badge.fair .signal-bars i.lit {
     background: var(--acid);
@@ -136,7 +137,7 @@
   .ping-badge.poor,
   .ping-badge.offline {
     color: var(--coral);
-    border-color: color-mix(in srgb, var(--coral) 50%, var(--line));
+    border-color: color-mix(in srgb, var(--coral) 45%, var(--line));
   }
   .ping-badge.poor .signal-bars i.lit {
     background: var(--coral);

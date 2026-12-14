@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { roomNameById, STATION_MAP } from '../game/map';
-  import type { Vec2 } from '../game/types';
+  import { getMapById, roomNameById } from '../game/map';
+  import type { MapId, Vec2 } from '../game/types';
 
   let {
+    mapId = 'skeld',
     selfPos,
     selfColor,
     assignedTasks,
@@ -11,6 +12,7 @@
     isImpostor,
     onClose,
   }: {
+    mapId?: MapId;
     selfPos: Vec2 | null;
     selfColor: string;
     assignedTasks: string[];
@@ -20,8 +22,11 @@
     onClose: () => void;
   } = $props();
 
+  const map = $derived(getMapById(mapId));
+  const powerRoomName = $derived(roomNameById(map, map.powerSwitch.room));
+
   const remainingTasks = $derived(
-    STATION_MAP.tasks.filter(
+    map.tasks.filter(
       (task) => assignedTasks.includes(task.id) && !completedTasks.includes(task.id),
     ),
   );
@@ -50,23 +55,23 @@
   >
     <header>
       <div>
-        <p class="eyebrow">THE SKELD · SCHEMATIC</p>
-        <h3 id="minimap-title">Spaceship Map</h3>
+        <p class="eyebrow">{map.name} Schematic</p>
+        <h3 id="minimap-title">Sector Map</h3>
       </div>
-      <button class="close-btn" aria-label="Close map" onclick={onClose}>×</button>
+      <button type="button" class="close-btn" aria-label="Close map" onclick={onClose}>×</button>
     </header>
 
     <svg
       class="minimap-svg"
-      viewBox={`0 0 ${STATION_MAP.width} ${STATION_MAP.height}`}
+      viewBox={`0 0 ${map.width} ${map.height}`}
       role="img"
-      aria-label="Classic 14-room Skeld schematic"
+      aria-label={`${map.name} ${map.rooms.length}-room schematic`}
     >
-      <rect width={STATION_MAP.width} height={STATION_MAP.height} fill="var(--input-bg)" rx="1.2" />
+      <rect width={map.width} height={map.height} fill="var(--input-bg)" rx="1.2" />
 
-      {#if STATION_MAP.hullPolygon}
+      {#if map.hullPolygon}
         <polygon
-          points={STATION_MAP.hullPolygon.map((pt) => `${pt.x},${pt.y}`).join(' ')}
+          points={map.hullPolygon.map((pt) => `${pt.x},${pt.y}`).join(' ')}
           fill="var(--surface)"
           stroke="var(--line)"
           stroke-width="0.45"
@@ -74,7 +79,7 @@
         />
       {/if}
 
-      {#each STATION_MAP.thrusters ?? [] as thr, i (`thr-${i}`)}
+      {#each map.thrusters ?? [] as thr, i (`thr-${i}`)}
         <rect
           x={thr.x - 1.1}
           y={thr.y - thr.h / 2}
@@ -86,7 +91,7 @@
         />
       {/each}
 
-      {#each STATION_MAP.walkable as rect, i (`w-${i}`)}
+      {#each map.walkable as rect, i (`w-${i}`)}
         <rect
           x={rect.x}
           y={rect.y}
@@ -98,7 +103,7 @@
         />
       {/each}
 
-      {#each STATION_MAP.rooms as room (room.id)}
+      {#each map.rooms as room (room.id)}
         <rect
           x={room.x + 0.15}
           y={room.y + 0.15}
@@ -114,30 +119,28 @@
           x={room.x + room.w / 2}
           y={room.y + room.h / 2 + 0.35}
           text-anchor="middle"
-          font-size="1.25"
-          font-family="JetBrains Mono, monospace"
-          font-weight="600"
+          font-size="1.2"
+          font-family="Plus Jakarta Sans, sans-serif"
+          font-weight="700"
           fill="var(--text-strong)"
         >
-          {room.name.toUpperCase()}
+          {room.name}
         </text>
       {/each}
 
-      <!-- Cafeteria emergency button -->
       <circle
-        cx={STATION_MAP.emergencyButton.x}
-        cy={STATION_MAP.emergencyButton.y}
+        cx={map.emergencyButton.x}
+        cy={map.emergencyButton.y}
         r="0.7"
         fill="#d9534f"
         stroke="#ffe1de"
         stroke-width="0.2"
       />
 
-      <!-- Sabotage power alert in Electrical -->
       {#if sabotageActive}
         <circle
-          cx={STATION_MAP.powerSwitch.x}
-          cy={STATION_MAP.powerSwitch.y}
+          cx={map.powerSwitch.x}
+          cy={map.powerSwitch.y}
           r="1.3"
           fill="var(--coral)"
           fill-opacity="0.35"
@@ -146,7 +149,6 @@
         />
       {/if}
 
-      <!-- Assigned remaining tasks -->
       {#each remainingTasks as task (task.id)}
         <circle
           cx={task.x}
@@ -160,11 +162,10 @@
         <circle cx={task.x} cy={task.y} r="0.45" fill="var(--acid)" />
       {/each}
 
-      <!-- Self marker -->
       {#if selfPos}
         <circle
-          cx={selfPos.x / STATION_MAP.tileSize}
-          cy={selfPos.y / STATION_MAP.tileSize}
+          cx={selfPos.x / map.tileSize}
+          cy={selfPos.y / map.tileSize}
           r="0.95"
           fill={selfColor}
           stroke="#ffffff"
@@ -182,12 +183,12 @@
         <p class="legend-title">Remaining Tasks ({remainingTasks.length})</p>
         <div class="task-chips">
           {#each remainingTasks as task (task.id)}
-            <span>{roomNameById(STATION_MAP, task.room)} · {task.name}</span>
+            <span>{roomNameById(map, task.room)} · {task.name}</span>
           {/each}
         </div>
       {/if}
       {#if sabotageActive}
-        <p class="sabotage-note">Lights sabotaged — restore power in Electrical.</p>
+        <p class="sabotage-note">Lights sabotaged — restore power in {powerRoomName}.</p>
       {/if}
     </div>
   </div>
@@ -208,7 +209,7 @@
     width: min(100%, 760px);
     padding: 20px 22px;
     border: 1px solid var(--line);
-    border-radius: 14px;
+    border-radius: 15px;
     background: var(--panel);
     color: var(--text);
     box-shadow: 0 24px 90px rgba(0, 0, 0, 0.55);
@@ -219,20 +220,28 @@
     align-items: flex-start;
     margin-bottom: 12px;
   }
+  .eyebrow {
+    margin: 0 0 2px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--acid);
+  }
   .minimap-card h3 {
     margin: 0;
     font-family: var(--display);
-    font-size: 22px;
+    font-size: 21px;
+    font-weight: 800;
     color: var(--text-strong);
   }
   .close-btn {
-    min-width: 40px;
-    min-height: 40px;
+    min-width: 38px;
+    min-height: 38px;
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: 9px;
     background: var(--surface);
     color: var(--text-strong);
     font-size: 20px;
+    line-height: 1;
   }
   .minimap-svg {
     width: 100%;
@@ -243,15 +252,14 @@
   }
   .minimap-legend {
     margin-top: 12px;
-    font-size: 12px;
+    font-size: 13px;
     color: var(--text);
   }
   .legend-title {
     margin: 0 0 8px;
-    font-family: var(--mono);
-    font-size: 10px;
+    font-size: 12.5px;
+    font-weight: 700;
     color: var(--acid);
-    letter-spacing: 0.06em;
   }
   .legend-note {
     margin: 0;
@@ -260,8 +268,8 @@
   .sabotage-note {
     margin: 8px 0 0;
     color: var(--coral);
-    font-family: var(--mono);
-    font-size: 11px;
+    font-size: 12.5px;
+    font-weight: 600;
   }
   .task-chips {
     display: grid;
@@ -271,7 +279,7 @@
   .task-chips span {
     padding: 4px 0;
     border-bottom: 1px solid var(--line);
-    font-size: 12px;
+    font-size: 12.5px;
     color: var(--text-strong);
   }
 </style>

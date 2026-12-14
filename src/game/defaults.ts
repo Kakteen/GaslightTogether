@@ -1,6 +1,7 @@
 import type { GameSettings } from './types';
 
 export const DEFAULT_SETTINGS: GameSettings = {
+  mapId: 'skeld',
   maxPlayers: 10,
   impostors: 1,
   speed: 165,

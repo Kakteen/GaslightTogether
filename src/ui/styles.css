@@ -18,6 +18,7 @@
   background: var(--bg);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
   --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
   --display: 'Outfit', 'Plus Jakarta Sans', sans-serif;
 }
@@ -29,45 +30,54 @@
 body {
   margin: 0;
   min-width: 320px;
-  min-height: 100vh;
+  min-height: 100dvh;
   color: var(--text);
-  background: var(--bg-radial);
+  background: var(--bg);
 }
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
 }
 
 button {
   cursor: pointer;
   transition:
-    transform 150ms cubic-bezier(0.16, 1, 0.3, 1),
-    filter 150ms cubic-bezier(0.16, 1, 0.3, 1),
-    border-color 150ms ease,
-    background-color 150ms ease;
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    filter 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 140ms ease,
+    background-color 140ms ease,
+    color 140ms ease;
 }
 
-.reduced-motion button {
-  transition: none;
+button:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.reduced-motion *,
+.reduced-motion *::before,
+.reduced-motion *::after {
+  transition-duration: 0.01ms !important;
+  animation-duration: 0.01ms !important;
 }
 
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
+textarea:focus-visible,
 a:focus-visible {
   outline: 2px solid var(--acid);
   outline-offset: 2px;
 }
 
 .shell {
-  min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
-  justify-content: center;
   align-items: center;
-  padding: 28px 20px 44px;
+  padding: 0 24px 32px;
   position: relative;
   overflow-x: hidden;
   background: var(--bg-radial);
@@ -75,7 +85,7 @@ a:focus-visible {
 
 .shell.in-game {
   padding: 0;
-  height: 100vh;
+  height: 100dvh;
   justify-content: stretch;
   align-items: stretch;
   overflow: hidden;
@@ -86,8 +96,8 @@ a:focus-visible {
   inset: 0;
   z-index: 50;
   width: 100vw;
-  height: 100vh;
-  padding: 18px;
+  height: 100dvh;
+  padding: 0 24px 24px;
   overflow-y: auto;
 }
 
@@ -100,46 +110,26 @@ a:focus-visible {
   position: fixed;
   inset: 0;
   pointer-events: none;
-  opacity: 0.42;
+  opacity: 0.36;
   background-image:
     radial-gradient(1px 1px at 10% 12%, #e6f4cf 50%, transparent 100%),
     radial-gradient(1px 1px at 76% 18%, #e6f4cf 50%, transparent 100%),
     radial-gradient(1px 1px at 89% 72%, #e6f4cf 50%, transparent 100%),
     radial-gradient(1px 1px at 22% 81%, #e6f4cf 50%, transparent 100%),
     radial-gradient(1px 1px at 62% 89%, #e6f4cf 50%, transparent 100%),
-    radial-gradient(2px 2px at 40% 24%, #e6f4cf 50%, transparent 100%);
-  background-size: 420px 360px;
+    radial-gradient(1.5px 1.5px at 40% 24%, #e6f4cf 50%, transparent 100%);
+  background-size: 460px 380px;
 }
 
 .theme-light .starfield {
-  opacity: 0.14;
-}
-
-.shell footer {
-  position: fixed;
-  z-index: 1;
-  bottom: 10px;
-  left: 22px;
-  right: 22px;
-  display: flex;
-  justify-content: space-between;
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 9px;
-  letter-spacing: 0.06em;
-  pointer-events: none;
-}
-
-.shell.in-game footer {
-  display: none;
+  opacity: 0.1;
 }
 
 @media (max-width: 680px) {
   .shell {
-    padding: 14px 12px 38px;
-    justify-content: flex-start;
+    padding: 0 14px 24px;
   }
-  .shell footer span:nth-child(2) {
-    display: none;
+  .shell.app-fullscreen {
+    padding: 0 14px 16px;
   }
 }

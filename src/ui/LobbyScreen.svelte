@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { PLAYER_COLORS } from '../game/defaults';
+  import { getMapById } from '../game/map';
   import type { ChatChannel, GameSettings } from '../game/types';
   import { buildInviteUrl } from '../net/invite';
   import type { TransportMode } from '../net/lobby';
   import type { LobbyPlayer } from '../net/protocol';
-  import CrewAvatar from './CrewAvatar.svelte';
+  import type { CustomizeTab } from './CustomizeModal.svelte';
+  import NameplateBadge from './NameplateBadge.svelte';
   import PingIndicator from './PingIndicator.svelte';
 
   export interface LobbyChatLine {
@@ -22,23 +23,27 @@
     isHost,
     me,
     players,
-    gameSettings = $bindable(),
-    privateRoom = $bindable(false),
+    gameSettings,
+    privateRoom,
     demoRoleChoice = $bindable<'random' | 'crew' | 'impostor'>('random'),
     chat,
     chatDraft = $bindable(''),
+    chatOpen = $bindable(false),
+    nearLaptop = false,
     status,
     isFullscreen,
     rttMs = null,
     transportMode = 'connecting',
+    showDesktopHint = true,
     onCopyInvite,
     onShareInvite,
-    onChooseColor,
-    onSync,
+    onTogglePrivate,
     onKick,
     onStartGame,
     onToggleReady,
     onSendChat,
+    onOpenCustomize,
+    onOpenCosmicubes,
     onOpenSettings,
     onOpenNetwork,
     onToggleFullscreen,
@@ -54,18 +59,22 @@
     demoRoleChoice: 'random' | 'crew' | 'impostor';
     chat: LobbyChatLine[];
     chatDraft: string;
+    chatOpen?: boolean;
+    nearLaptop?: boolean;
     status: string;
     isFullscreen: boolean;
     rttMs?: number | null;
     transportMode?: TransportMode;
+    showDesktopHint?: boolean;
     onCopyInvite: () => void;
     onShareInvite: () => void;
-    onChooseColor: (swatch: string) => void;
-    onSync: () => void;
+    onTogglePrivate: () => void;
     onKick: (playerId: string) => void;
     onStartGame: () => void;
     onToggleReady: () => void;
     onSendChat: (event: SubmitEvent) => void;
+    onOpenCustomize: (tab?: CustomizeTab) => void;
+    onOpenCosmicubes: () => void;
     onOpenSettings: () => void;
     onOpenNetwork?: () => void;
     onToggleFullscreen: () => void;
@@ -73,98 +82,216 @@
   } = $props();
 
   let lobbyChatEl: HTMLDivElement | undefined = $state();
+  let rulesExpanded = $state(true);
+  let drawerTab = $state<'chat' | 'crew'>('chat');
+  let copiedFeedback = $state(false);
+  let copiedTimer: number | undefined;
+  let lastReadChatCount = $state(0);
+
+  const activeMap = $derived(getMapById(gameSettings.mapId));
   const myLobbyPlayer = $derived(players.find((player) => player.id === me));
+  const crewNeeded = $derived(Math.max(0, 4 - players.length));
+  const unreadCount = $derived(chatOpen ? 0 : Math.max(0, chat.length - lastReadChatCount));
+
+  function handleCopyClick() {
+    onCopyInvite();
+    copiedFeedback = true;
+    if (copiedTimer !== undefined) window.clearTimeout(copiedTimer);
+    copiedTimer = window.setTimeout(() => {
+      copiedFeedback = false;
+    }, 2000);
+  }
+
+  $effect(() => {
+    if (chatOpen) {
+      lastReadChatCount = chat.length;
+    }
+  });
 
   $effect(() => {
     void chat.length;
     if (lobbyChatEl) lobbyChatEl.scrollTop = lobbyChatEl.scrollHeight;
   });
+
+  $effect(() => {
+    return () => {
+      if (copiedTimer !== undefined) window.clearTimeout(copiedTimer);
+    };
+  });
 </script>
 
-<section class="lobby-shell">
-  <header class="lobby-head">
-    <div class="head-meta">
-      <span class="eyebrow">{demoMode ? 'LOCAL PRACTICE SANDBOX' : 'DROPSHIP CREW MANIFEST'}</span>
-      <div class="head-title-row">
-        <h2>{demoMode ? 'Solo' : 'Room'} <em>{code}</em></h2>
-        {#if !demoMode}
-          <div class="invite-actions">
-            <button
-              class="invite-btn"
-              title={buildInviteUrl(code)}
-              onclick={onCopyInvite}
-            >
-              COPY INVITE · {code}
-            </button>
-            <button
-              class="invite-btn share-btn"
-              title={`Share ${buildInviteUrl(code)}`}
-              onclick={onShareInvite}
-            >
-              SHARE INVITE ↗
-            </button>
-          </div>
-        {/if}
-      </div>
-    </div>
-    <div class="head-actions">
-      <PingIndicator
-        {rttMs}
-        {transportMode}
-        {demoMode}
-        {isHost}
-        peerCount={players.length}
-        onClick={() => (onOpenNetwork ? onOpenNetwork() : onOpenSettings())}
-      />
-      <button class="nav-btn" onclick={onToggleFullscreen}>
-        {isFullscreen ? 'EXIT FULLSCREEN' : 'FULLSCREEN'}
+<div class="dropship-hud">
+  <!-- Top-Left: Authentic Among Us transparent Game Rules readout -->
+  <div class="hud-top-left">
+    <div class="rules-panel">
+      <button
+        type="button"
+        class="rules-toggle"
+        onclick={() => (rulesExpanded = !rulesExpanded)}
+      >
+        <span>{demoMode ? 'Solo Dropship' : 'Dropship'} · {activeMap.name}</span>
+        <span>{rulesExpanded ? '−' : '+'}</span>
       </button>
-      <button class="nav-btn" onclick={onOpenSettings}>SETTINGS</button>
-      <button class="leave-btn" onclick={onExit}>LEAVE ROOM</button>
-    </div>
-  </header>
 
-  {#if demoMode}
-    <div class="demo-banner">
-      <span>Solo bots simulate tasks, meetings, votes, and sabotage locally.</span>
-      <div class="demo-role-toggle" role="group" aria-label="Demo role selection">
-        <button class:active={demoRoleChoice === 'random'} onclick={() => (demoRoleChoice = 'random')}>
-          RANDOM
-        </button>
-        <button class:active={demoRoleChoice === 'crew'} onclick={() => (demoRoleChoice = 'crew')}>
-          CREWMATE
+      {#if rulesExpanded}
+        <div class="rules-list">
+          <div><span>Map</span><b>{activeMap.name}</b></div>
+          <div><span>Impostors</span><b>{gameSettings.impostors}</b></div>
+          <div><span>Kill Cooldown</span><b>{gameSettings.killCooldown}s</b></div>
+          <div><span>Player Speed</span><b>{gameSettings.speed}</b></div>
+          <div><span>Crew Vision</span><b>{gameSettings.vision}</b></div>
+          <div><span>Tasks</span><b>{gameSettings.taskCount}</b></div>
+          <div><span>Lights Sabo</span><b>{gameSettings.visionSabotage ? 'On' : 'Off'}</b></div>
+          <p class="status-note" role="status">{status}</p>
+          {#if isHost}
+            <button
+              type="button"
+              class="edit-rules-btn"
+              onclick={() => onOpenCustomize('game')}
+            >
+              Change Map &amp; Rules
+            </button>
+          {/if}
+        </div>
+      {/if}
+    </div>
+
+    {#if demoMode}
+      <div class="demo-role-card" role="group" aria-label="Solo practice role">
+        <span>Role:</span>
+        <button
+          type="button"
+          class:active={demoRoleChoice === 'random'}
+          onclick={() => (demoRoleChoice = 'random')}
+        >
+          Random
         </button>
         <button
+          type="button"
+          class:active={demoRoleChoice === 'crew'}
+          onclick={() => (demoRoleChoice = 'crew')}
+        >
+          Crew
+        </button>
+        <button
+          type="button"
           class:active={demoRoleChoice === 'impostor'}
           onclick={() => (demoRoleChoice = 'impostor')}
         >
-          IMPOSTOR
+          Imp
         </button>
       </div>
-    </div>
-  {/if}
+    {/if}
+  </div>
 
-  <div class="lobby-grid">
-    <div class="lobby-left">
-      <div class="subcard">
-        <div class="subcard-head">
-          <span>CREW ON DECK</span>
-          <span>{players.length} / {gameSettings.maxPlayers}</span>
+  <!-- Top-Right: Ping + Utility Dock -->
+  <div class="hud-top-right">
+    <PingIndicator
+      {rttMs}
+      {transportMode}
+      {demoMode}
+      {isHost}
+      peerCount={players.length}
+      onClick={() => (onOpenNetwork ? onOpenNetwork() : onOpenSettings())}
+    />
+
+    <button
+      type="button"
+      class="dock-btn"
+      class:active={chatOpen}
+      onclick={() => (chatOpen = !chatOpen)}
+      title="Lobby Chat & Roster (C)"
+    >
+      <span>Chat</span>
+      {#if unreadCount > 0}
+        <i class="unread-badge">{unreadCount}</i>
+      {/if}
+    </button>
+
+    <button
+      type="button"
+      class="dock-btn"
+      onclick={() => onOpenCustomize('color')}
+      title="Wardrobe & Suits"
+    >
+      Wardrobe
+    </button>
+
+    <button
+      type="button"
+      class="dock-btn"
+      onclick={onOpenCosmicubes}
+      title="Cosmicubes"
+    >
+      Cubes
+    </button>
+
+    <button type="button" class="dock-btn hide-sm" onclick={onToggleFullscreen}>
+      {isFullscreen ? 'Exit Full' : 'Full'}
+    </button>
+
+    <button type="button" class="dock-btn" onclick={onOpenSettings}>
+      Settings
+    </button>
+
+    <button type="button" class="dock-btn leave-btn" onclick={onExit}>
+      Leave
+    </button>
+  </div>
+
+  <!-- Slide-in Chat & Crew Drawer -->
+  {#if chatOpen}
+    <aside class="lobby-drawer" aria-label="Lobby chat and crew roster">
+      <div class="drawer-head">
+        <div class="drawer-tabs">
+          <button
+            type="button"
+            class:active={drawerTab === 'chat'}
+            onclick={() => (drawerTab = 'chat')}
+          >
+            Chat ({chat.length})
+          </button>
+          <button
+            type="button"
+            class:active={drawerTab === 'crew'}
+            onclick={() => (drawerTab = 'crew')}
+          >
+            Crew ({players.length}/{gameSettings.maxPlayers})
+          </button>
         </div>
-        <div class="roster">
+        <button type="button" class="drawer-close" onclick={() => (chatOpen = false)}>×</button>
+      </div>
+
+      {#if drawerTab === 'chat'}
+        <div class="chat-log" bind:this={lobbyChatEl}>
+          {#each chat as line, index (`lobby-${line.id}-${line.at}-${index}`)}
+            <p>
+              <b class="chat-author" style={`color:${line.color}`}>{line.name}:</b>
+              {line.text}
+            </p>
+          {:else}
+            <p class="muted">Walk around Dropship or coordinate match rules here.</p>
+          {/each}
+        </div>
+        <form class="chat-form" onsubmit={onSendChat}>
+          <input bind:value={chatDraft} maxlength="240" placeholder="Message crew…" />
+          <button type="submit">Send</button>
+        </form>
+      {:else}
+        <div class="roster-scroll">
           {#each players as player (player.id)}
-            <div class="player-row">
-              <CrewAvatar color={player.color} alive={true} size={26} />
-              <div class="player-meta">
-                <strong>{player.name}{player.id === me ? ' (You)' : ''}</strong>
-                <span>
-                  {player.host ? 'HOST' : 'CREW'} ·
-                  <b class:is-ready={player.ready}>{player.ready ? 'READY' : 'STANDBY'}</b>
-                </span>
-              </div>
+            <div class="roster-entry">
+              <NameplateBadge
+                name={`${player.name}${player.id === me ? ' (You)' : ''}`}
+                color={player.color}
+                cosmetics={player.cosmetics}
+                subtitle={player.host ? 'Host' : player.ready ? 'Ready' : 'Aboard'}
+                size={24}
+              />
               {#if isHost && player.id !== me}
                 <button
-                  class="kick-button"
+                  type="button"
+                  class="kick-btn"
                   aria-label={`Remove ${player.name}`}
                   onclick={() => onKick(player.id)}
                 >
@@ -173,458 +300,329 @@
               {/if}
             </div>
           {/each}
-          {#each Array.from({ length: Math.max(0, 4 - players.length) }, (_, index) => index) as slot (slot)}
-            <div class="player-row empty">
-              <CrewAvatar color="#334155" alive={true} size={26} />
-              <div class="player-meta">
-                <strong>Awaiting crewmate…</strong>
-                <span>OPEN SLOT</span>
-              </div>
-            </div>
-          {/each}
         </div>
-      </div>
+      {/if}
+    </aside>
+  {/if}
 
-      <div class="subcard">
-        <div class="subcard-head">
-          <span>SUIT LOCKER</span>
-          <span>CLAIMED COLORS LOCKED</span>
-        </div>
-        <div class="colors" aria-label="Choose suit color in lobby">
-          {#each PLAYER_COLORS as swatch (swatch)}
-            {@const owner = players.find((player) => player.color === swatch)}
-            {@const isMine = owner?.id === me}
-            {@const isTaken = Boolean(owner && owner.id !== me)}
-            <button
-              class="color-swatch"
-              class:selected={isMine}
-              class:taken={isTaken}
-              disabled={isTaken}
-              style={`--swatch:${swatch}`}
-              title={isTaken ? `Used by ${owner?.name}` : isMine ? 'Your suit color' : 'Select suit color'}
-              aria-label={isTaken
-                ? `Color ${swatch} used by ${owner?.name}`
-                : `Select suit color ${swatch}`}
-              onclick={() => onChooseColor(swatch)}
-            >
-              {#if isMine}
-                <span class="swatch-mark">✓</span>
-              {:else if isTaken}
-                <span class="swatch-mark">✕</span>
-              {/if}
-            </button>
-          {/each}
-        </div>
-      </div>
-    </div>
-
-    <div class="lobby-right">
-      <div class="subcard launch-card">
-        <div class="subcard-head">
-          <span>{isHost ? 'LAUNCH CONTROL' : 'MISSION STATUS'}</span>
-          <span>{players.length >= 4 ? 'READY TO LAUNCH' : 'MIN 4 CREW'}</span>
-        </div>
-        <p class="launch-desc">
-          {isHost
-            ? 'Configure rules below and launch once at least four crewmates have boarded.'
-            : 'Standing by for the host to launch the mission.'}
-        </p>
-        <button class="primary-launch" disabled={!isHost || players.length < 4} onclick={onStartGame}>
-          <span>{isHost ? (players.length < 4 ? 'NEED 4 CREWMATES' : 'LAUNCH MISSION') : 'STANDING BY'}</span>
-          <span>↗</span>
-        </button>
-        {#if !isHost}
+  <!-- Bottom-Center: Iconic Dropship Code + Public/Private + Start Placard -->
+  <div class="hud-bottom-center">
+    <div class="dropship-placard">
+      {#if !demoMode}
+        <div class="code-group">
+          <span class="code-label">CODE</span>
+          <strong class="code-value">{code}</strong>
           <button
-            class="ready-btn"
-            class:active-ready={myLobbyPlayer?.ready}
-            onclick={onToggleReady}
+            type="button"
+            class="mini-btn"
+            class:copied={copiedFeedback}
+            title={buildInviteUrl(code)}
+            onclick={handleCopyClick}
           >
-            {myLobbyPlayer?.ready ? 'READY ✓ (CLICK TO UNREADY)' : 'MARK READY'}
+            {copiedFeedback ? '✓' : 'Copy'}
           </button>
+          <button
+            type="button"
+            class="mini-btn share"
+            title={`Share ${buildInviteUrl(code)}`}
+            onclick={onShareInvite}
+          >
+            ↗
+          </button>
+        </div>
+
+        <button
+          type="button"
+          class="visibility-btn"
+          class:is-public={!privateRoom}
+          disabled={!isHost}
+          onclick={onTogglePrivate}
+          title={isHost ? 'Toggle Public / Private room visibility' : 'Controlled by Host'}
+        >
+          {privateRoom ? 'Private' : 'Public'}
+        </button>
+      {:else}
+        <div class="code-group">
+          <span class="code-label">SOLO</span>
+          <strong class="code-value">{activeMap.name}</strong>
+        </div>
+      {/if}
+
+      <div class="crew-counter" class:ready={players.length >= 4}>
+        <span>{players.length}/{gameSettings.maxPlayers}</span>
+        {#if crewNeeded > 0}
+          <small>Need {crewNeeded}</small>
         {/if}
       </div>
 
-      <div class="subcard chatbox">
-        <div class="subcard-head">
-          <span>CREW COMMS</span>
-          <span>LOBBY CHANNEL</span>
-        </div>
-        <div class="chat-log" bind:this={lobbyChatEl}>
-          {#each chat as line, index (`lobby-${line.id}-${line.at}-${index}`)}
-            <p>
-              <b class="chat-author" style={`color:${line.color}`}>{line.name}:</b>
-              {line.text}
-            </p>
-          {:else}
-            <p class="muted">Channel open. Coordinate rules or greet your crew.</p>
-          {/each}
-        </div>
-        <form onsubmit={onSendChat}>
-          <input bind:value={chatDraft} maxlength="240" placeholder="Transmit message…" />
-          <button type="submit" aria-label="Send message">SEND</button>
-        </form>
-      </div>
-
-      <details class="subcard settings-panel">
-        <summary>MISSION PARAMETERS · {isHost ? 'HOST EDITABLE' : 'READ ONLY'}</summary>
-        <div class="settings-grid">
-          <label>
-            MAX CREW
-            <select bind:value={gameSettings.maxPlayers} disabled={!isHost} onchange={onSync}>
-              {#each [4, 5, 6, 7, 8, 9, 10] as n (n)}<option value={n}>{n}</option>{/each}
-            </select>
-          </label>
-          <label>
-            IMPOSTORS
-            <select bind:value={gameSettings.impostors} disabled={!isHost} onchange={onSync}>
-              {#each [1, 2, 3] as n (n)}<option value={n}>{n}</option>{/each}
-            </select>
-          </label>
-          <label>
-            KILL COOLDOWN
-            <select bind:value={gameSettings.killCooldown} disabled={!isHost} onchange={onSync}>
-              {#each [15, 20, 24, 30, 40] as n (n)}<option value={n}>{n}s</option>{/each}
-            </select>
-          </label>
-          <label>
-            VENT DURATION
-            <select bind:value={gameSettings.ventSeconds} disabled={!isHost} onchange={onSync}>
-              {#each [10, 15, 20, 30, 45] as n (n)}<option value={n}>{n}s</option>{/each}
-            </select>
-          </label>
-          <label>
-            SPEED
-            <select bind:value={gameSettings.speed} disabled={!isHost} onchange={onSync}>
-              {#each [120, 150, 165, 185, 210] as n (n)}<option value={n}>{n}</option>{/each}
-            </select>
-          </label>
-          <label>
-            VISION
-            <select bind:value={gameSettings.vision} disabled={!isHost} onchange={onSync}>
-              {#each [160, 210, 240, 300, 340] as n (n)}<option value={n}>{n}</option>{/each}
-            </select>
-          </label>
-          <label>
-            TASKS EACH
-            <select bind:value={gameSettings.taskCount} disabled={!isHost} onchange={onSync}>
-              {#each [3, 4, 5, 6, 7] as n (n)}<option value={n}>{n}</option>{/each}
-            </select>
-          </label>
-          <label>
-            DISCUSSION
-            <select bind:value={gameSettings.discussionSeconds} disabled={!isHost} onchange={onSync}>
-              {#each [15, 30, 45, 60] as n (n)}<option value={n}>{n}s</option>{/each}
-            </select>
-          </label>
-          <label>
-            VOTING
-            <select bind:value={gameSettings.votingSeconds} disabled={!isHost} onchange={onSync}>
-              {#each [20, 30, 45, 60] as n (n)}<option value={n}>{n}s</option>{/each}
-            </select>
-          </label>
-          <label class="toggle">
-            <input type="checkbox" bind:checked={privateRoom} disabled={!isHost} onchange={onSync} />
-            PRIVATE ROOM
-          </label>
-          <label class="toggle">
-            <input
-              type="checkbox"
-              bind:checked={gameSettings.visionSabotage}
-              disabled={!isHost}
-              onchange={onSync}
-            />
-            LIGHTS SABOTAGE
-          </label>
-        </div>
-      </details>
+      {#if isHost}
+        <button
+          type="button"
+          class="start-match-btn"
+          disabled={players.length < 4}
+          onclick={onStartGame}
+        >
+          START
+        </button>
+      {:else}
+        <button
+          type="button"
+          class="ready-toggle-btn"
+          class:is-ready={myLobbyPlayer?.ready}
+          onclick={onToggleReady}
+        >
+          {myLobbyPlayer?.ready ? 'READY ✓' : 'READY'}
+        </button>
+      {/if}
     </div>
   </div>
 
-  <p class="status-line">{status}</p>
-</section>
+  <!-- Bottom-Right: Customize Laptop Button -->
+  <div class="hud-bottom-right">
+    <button
+      type="button"
+      class="customize-laptop-btn"
+      class:is-ready={nearLaptop}
+      onclick={() => onOpenCustomize('color')}
+    >
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <rect x="3" y="4" width="18" height="12" rx="2" />
+        <path d="M2 20h20" />
+      </svg>
+      <span>{nearLaptop ? 'Customize (E)' : 'Customize'}</span>
+    </button>
+  </div>
+
+  {#if showDesktopHint}
+    <div class="dropship-hint">
+      WASD Move · E Customize Laptop · C Chat
+    </div>
+  {/if}
+</div>
 
 <style>
-  .lobby-shell {
-    position: relative;
-    z-index: 1;
-    width: min(100%, 1060px);
-    padding: 24px 26px;
-    border: 1px solid var(--line);
-    border-radius: 16px;
-    background: var(--panel);
-    backdrop-filter: blur(16px);
-    box-shadow: 0 24px 80px rgba(3, 6, 8, 0.35);
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
+  .dropship-hud {
+    position: absolute;
+    inset: 0;
+    z-index: 6;
+    pointer-events: none;
   }
-  .lobby-head {
+  .hud-top-left,
+  .hud-top-right,
+  .hud-bottom-center,
+  .hud-bottom-right,
+  .lobby-drawer {
+    pointer-events: auto;
+  }
+  .hud-top-left {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    display: grid;
+    gap: 8px;
+    max-width: min(240px, calc(100vw - 24px));
+  }
+  .rules-panel {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--panel) 84%, transparent);
+    backdrop-filter: blur(10px);
+    overflow: hidden;
+  }
+  .rules-toggle {
+    width: 100%;
+    min-height: 36px;
+    padding: 7px 12px;
+    border: 0;
+    background: transparent;
+    color: var(--text-strong);
     display: flex;
     justify-content: space-between;
-    align-items: flex-end;
-    gap: 14px;
-    flex-wrap: wrap;
-    border-bottom: 1px solid var(--line);
-    padding-bottom: 14px;
-  }
-  .eyebrow {
-    display: block;
-    font-family: var(--mono);
-    font-size: 10px;
-    letter-spacing: 0.08em;
-    color: var(--acid);
-    margin-bottom: 4px;
-  }
-  .head-title-row {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    flex-wrap: wrap;
-  }
-  h2 {
-    margin: 0;
-    font-family: var(--display);
-    font-size: 28px;
-    letter-spacing: -0.03em;
-    color: var(--text-strong);
-  }
-  h2 em {
-    font-style: normal;
-    color: var(--acid);
-  }
-  .invite-actions {
-    display: flex;
     align-items: center;
     gap: 8px;
-    flex-wrap: wrap;
+    font-size: 12px;
+    font-weight: 700;
   }
-  .invite-btn,
-  .nav-btn,
-  .leave-btn {
-    min-height: 36px;
-    padding: 6px 12px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--surface);
+  .rules-toggle span:last-child {
+    color: var(--acid);
+    font-family: var(--mono);
+  }
+  .rules-list {
+    padding: 4px 12px 10px;
+    border-top: 1px solid var(--line);
+    display: grid;
+    gap: 4px;
+    font-size: 11.5px;
+  }
+  .rules-list > div {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    color: var(--muted);
+  }
+  .rules-list b {
     color: var(--text-strong);
     font-family: var(--mono);
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: 0.06em;
+    font-size: 11px;
+  }
+  .status-note {
+    margin: 4px 0 0;
+    padding-top: 5px;
+    border-top: 1px solid var(--line);
+    font-size: 11px;
+    color: var(--acid);
+    line-height: 1.35;
+  }
+  .edit-rules-btn {
+    margin-top: 4px;
+    min-height: 30px;
+    padding: 0 10px;
+    border: 1px solid color-mix(in srgb, var(--acid) 45%, var(--line));
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--acid);
+    font-size: 11.5px;
+    font-weight: 700;
+  }
+  .demo-role-card {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 7px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--panel) 88%, transparent);
+    backdrop-filter: blur(8px);
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .demo-role-card span {
+    padding: 0 4px;
+    font-weight: 700;
+  }
+  .demo-role-card button {
+    flex: 1;
+    min-height: 26px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text);
+    font-size: 11px;
+    font-weight: 700;
+  }
+  .demo-role-card button.active {
+    background: var(--acid);
+    color: var(--accent-text);
+  }
+  .hud-top-right {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    max-width: calc(100vw - 260px);
+  }
+  .dock-btn {
+    position: relative;
+    min-height: 36px;
+    padding: 0 11px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: color-mix(in srgb, var(--panel) 90%, transparent);
+    backdrop-filter: blur(8px);
+    color: var(--text-strong);
+    font-size: 12px;
+    font-weight: 700;
     white-space: nowrap;
   }
-  .share-btn {
-    border-color: color-mix(in srgb, var(--acid) 45%, var(--line));
-    color: var(--acid);
-  }
-  .invite-btn:hover,
-  .nav-btn:hover {
+  .dock-btn:hover,
+  .dock-btn.active {
     border-color: var(--acid);
     color: var(--acid);
   }
-  .leave-btn:hover {
+  .dock-btn.leave-btn:hover {
     border-color: var(--coral);
     color: var(--coral);
   }
-  .head-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-  .demo-banner {
-    padding: 10px 14px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--surface);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
-    font-size: 13px;
-  }
-  .demo-role-toggle {
-    display: flex;
-    gap: 4px;
-    background: var(--input-bg);
-    padding: 4px;
-    border-radius: 8px;
-    border: 1px solid var(--line);
-  }
-  .demo-role-toggle button {
-    min-height: 30px;
-    padding: 4px 10px;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--muted);
+  .unread-badge {
+    position: absolute;
+    top: -6px;
+    right: -6px;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--coral);
+    color: #fff;
+    font-style: normal;
     font-family: var(--mono);
     font-size: 10px;
-    font-weight: 600;
-  }
-  .demo-role-toggle button.active {
-    background: var(--acid);
-    color: var(--accent-text);
-  }
-  .lobby-grid {
-    display: grid;
-    grid-template-columns: 1.08fr 0.92fr;
-    gap: 16px;
-    align-items: start;
-  }
-  .lobby-left,
-  .lobby-right {
-    display: grid;
-    gap: 14px;
-  }
-  .subcard {
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    background: var(--surface);
-    padding: 14px 16px;
-  }
-  .subcard-head {
-    display: flex;
-    justify-content: space-between;
-    font-family: var(--mono);
-    font-size: 10px;
-    color: var(--muted);
-    letter-spacing: 0.06em;
-    margin-bottom: 12px;
-    font-variant-numeric: tabular-nums;
-  }
-  .roster {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-  }
-  .player-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 10px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--surface-alt);
-    min-width: 0;
-  }
-  .player-row.empty {
-    border-style: dashed;
-    background: transparent;
-    opacity: 0.55;
-  }
-  .player-meta {
-    min-width: 0;
-    flex: 1;
-    display: grid;
-    gap: 2px;
-  }
-  .player-meta strong {
-    font-size: 13px;
-    color: var(--text-strong);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .player-meta span {
-    font-family: var(--mono);
-    font-size: 9px;
-    color: var(--muted);
-  }
-  .player-meta b.is-ready {
-    color: var(--mint);
-  }
-  .kick-button {
-    min-width: 28px;
-    min-height: 28px;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    background: var(--input-bg);
-    color: var(--coral);
-    font-size: 15px;
-  }
-  .colors {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(42px, 1fr));
-    gap: 10px;
-  }
-  .color-swatch {
-    height: 42px;
-    border-radius: 10px;
-    border: 2px solid var(--line);
-    background: var(--swatch);
+    font-weight: 800;
     display: grid;
     place-items: center;
-    padding: 0;
   }
-  .color-swatch.selected {
-    border-color: var(--text-strong);
-    box-shadow: 0 0 0 2px var(--acid);
+  .lobby-drawer {
+    position: absolute;
+    top: 58px;
+    right: 12px;
+    width: min(320px, calc(100vw - 24px));
+    height: min(360px, calc(100vh - 170px));
+    border: 1px solid var(--line);
+    border-radius: 13px;
+    background: color-mix(in srgb, var(--panel) 95%, transparent);
+    backdrop-filter: blur(14px);
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
   }
-  .color-swatch.taken {
-    opacity: 0.34;
-    cursor: not-allowed;
-  }
-  .swatch-mark {
-    font-family: var(--mono);
-    font-size: 11px;
-    font-weight: 700;
-    color: #0b1012;
-    background: rgba(255, 255, 255, 0.88);
-    padding: 2px 5px;
-    border-radius: 4px;
-    line-height: 1;
-  }
-  .launch-desc {
-    margin: 0 0 14px;
-    font-size: 13px;
-    color: var(--muted);
-    line-height: 1.45;
-  }
-  .primary-launch {
-    width: 100%;
-    min-height: 44px;
+  .drawer-head {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 12px 16px;
-    border: 0;
-    border-radius: 10px;
-    background: var(--acid);
-    color: var(--accent-text);
-    font-family: var(--mono);
-    font-size: 11px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .drawer-tabs {
+    display: flex;
+    gap: 6px;
+  }
+  .drawer-tabs button {
+    min-height: 30px;
+    padding: 0 10px;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12px;
     font-weight: 700;
-    letter-spacing: 0.06em;
-    white-space: nowrap;
   }
-  .primary-launch:disabled {
-    opacity: 0.42;
-    cursor: not-allowed;
-  }
-  .ready-btn {
-    width: 100%;
-    min-height: 40px;
-    margin-top: 10px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
+  .drawer-tabs button.active {
+    border-color: var(--line);
     background: var(--surface-alt);
-    color: var(--text-strong);
-    font-family: var(--mono);
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: 0.06em;
+    color: var(--acid);
   }
-  .ready-btn.active-ready {
-    border-color: var(--mint);
-    color: var(--mint);
+  .drawer-close {
+    min-width: 30px;
+    min-height: 30px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--input-bg);
+    color: var(--text-strong);
+    font-size: 18px;
+    line-height: 1;
   }
   .chat-log {
-    height: 132px;
+    flex: 1;
+    min-height: 0;
     overflow-y: auto;
-    font-size: 12px;
-    line-height: 1.45;
+    padding: 10px 12px;
+    font-size: 12.5px;
+    line-height: 1.42;
     color: var(--text);
   }
   .chat-log p {
@@ -632,99 +630,247 @@
     word-break: break-word;
   }
   .chat-author {
-    font-weight: 600;
-    margin-right: 6px;
+    margin-right: 5px;
   }
-  .chat-log .muted {
+  .muted {
     color: var(--muted);
   }
-  .chatbox form {
+  .chat-form {
     display: flex;
-    gap: 8px;
+    gap: 6px;
+    padding: 8px 10px;
     border-top: 1px solid var(--line);
-    padding-top: 10px;
-    margin-top: 10px;
+    background: var(--surface);
   }
-  .chatbox input {
-    min-width: 0;
+  .chat-form input {
     flex: 1;
+    min-width: 0;
     border: 1px solid var(--line);
     border-radius: 8px;
     background: var(--input-bg);
     color: var(--text-strong);
-    padding: 9px 12px;
-    font-size: 12px;
+    padding: 8px 10px;
+    font-size: 12.5px;
   }
-  .chatbox form button {
-    min-height: 38px;
-    padding: 0 14px;
+  .chat-form button {
+    min-height: 34px;
+    padding: 0 12px;
     border: 0;
     border-radius: 8px;
     background: var(--acid);
     color: var(--accent-text);
-    font-family: var(--mono);
-    font-size: 10px;
+    font-size: 12px;
     font-weight: 700;
   }
-  .settings-panel {
-    padding: 0;
-  }
-  .settings-panel summary {
-    cursor: pointer;
-    padding: 13px 16px;
-    color: var(--acid);
-    font-family: var(--mono);
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: 0.06em;
-  }
-  .settings-grid {
+  .roster-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 10px;
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 10px;
-    padding: 0 16px 16px;
+    gap: 8px;
+    align-content: start;
   }
-  .settings-grid label {
-    display: grid;
-    gap: 4px;
-    color: var(--muted);
-    font-family: var(--mono);
-    font-size: 9px;
+  .roster-entry {
+    display: flex;
+    align-items: center;
+    gap: 6px;
   }
-  .settings-grid select {
-    width: 100%;
-    background: var(--input-bg);
+  .roster-entry :global(.nameplate-card) {
+    flex: 1;
+  }
+  .kick-btn {
+    min-width: 30px;
+    min-height: 30px;
     border: 1px solid var(--line);
-    border-radius: 6px;
-    color: var(--text-strong);
-    padding: 7px 8px;
-    font-family: var(--mono);
-    font-size: 11px;
+    border-radius: 8px;
+    background: var(--input-bg);
+    color: var(--coral);
+    font-size: 16px;
+    line-height: 1;
   }
-  .settings-grid .toggle {
+  .hud-bottom-center {
+    position: absolute;
+    left: 50%;
+    bottom: 14px;
+    transform: translateX(-50%);
+    max-width: calc(100vw - 24px);
+  }
+  .dropship-placard {
     display: flex;
     align-items: center;
     gap: 8px;
+    flex-wrap: wrap;
+    justify-content: center;
+    padding: 8px 12px;
+    border: 2px solid color-mix(in srgb, var(--text-strong) 25%, var(--line));
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--panel) 92%, transparent);
+    backdrop-filter: blur(12px);
+    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.52);
   }
-  .settings-grid input {
-    accent-color: var(--acid);
+  .code-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    border-radius: 9px;
+    background: var(--input-bg);
+    border: 1px solid var(--line);
   }
-  .status-line {
-    margin: 0;
-    font-family: var(--mono);
+  .code-label {
     font-size: 10px;
+    font-weight: 800;
     color: var(--muted);
+    letter-spacing: 0.06em;
+  }
+  .code-value {
+    font-family: var(--mono);
+    font-size: 14px;
+    color: var(--acid);
+    letter-spacing: 0.06em;
+  }
+  .mini-btn {
+    min-height: 26px;
+    padding: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--text-strong);
+    font-size: 11px;
+    font-weight: 700;
+  }
+  .mini-btn.copied {
+    border-color: var(--mint);
+    color: var(--mint);
+  }
+  .visibility-btn {
+    min-height: 36px;
+    padding: 0 11px;
+    border: 1.5px solid var(--coral);
+    border-radius: 9px;
+    background: rgba(66, 20, 24, 0.72);
+    color: #fecaca;
+    font-size: 12px;
+    font-weight: 800;
+  }
+  .visibility-btn.is-public {
+    border-color: var(--mint);
+    background: rgba(16, 62, 46, 0.72);
+    color: #bbf7d0;
+  }
+  .visibility-btn:disabled {
+    opacity: 0.78;
+    cursor: default;
+  }
+  .crew-counter {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 8px;
+    font-family: var(--mono);
+    font-size: 13px;
+    font-weight: 800;
+    color: var(--text-strong);
+  }
+  .crew-counter small {
+    font-family: var(--sans);
+    font-size: 11px;
+    color: var(--coral);
+  }
+  .crew-counter.ready {
+    color: var(--mint);
+  }
+  .start-match-btn,
+  .ready-toggle-btn {
+    min-height: 38px;
+    padding: 0 18px;
+    border: 0;
+    border-radius: 10px;
+    background: var(--acid);
+    color: var(--accent-text);
+    font-family: var(--display);
+    font-size: 14px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+  }
+  .start-match-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+  .ready-toggle-btn {
+    background: var(--surface);
+    color: var(--text-strong);
+    border: 1.5px solid var(--line);
+  }
+  .ready-toggle-btn.is-ready {
+    border-color: var(--mint);
+    color: var(--mint);
+  }
+  .hud-bottom-right {
+    position: absolute;
+    right: 16px;
+    bottom: 16px;
+  }
+  .customize-laptop-btn {
+    width: 84px;
+    height: 84px;
+    border-radius: 20px;
+    border: 2px solid color-mix(in srgb, var(--text-strong) 40%, var(--line));
+    background: color-mix(in srgb, var(--panel) 94%, transparent);
+    color: var(--text-strong);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 8px;
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
+  }
+  .customize-laptop-btn svg {
+    width: 26px;
+    height: 26px;
+  }
+  .customize-laptop-btn span {
+    font-size: 11px;
+    font-weight: 700;
+    text-align: center;
+    line-height: 1.1;
+  }
+  .customize-laptop-btn.is-ready {
+    border-color: var(--acid);
+    color: var(--acid);
+    box-shadow:
+      0 10px 28px rgba(0, 0, 0, 0.55),
+      0 0 0 3px color-mix(in srgb, var(--acid) 32%, transparent);
+  }
+  .dropship-hint {
+    position: absolute;
+    left: 14px;
+    bottom: 14px;
+    padding: 6px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--panel) 84%, transparent);
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
   }
   @media (max-width: 820px) {
-    .lobby-shell {
-      padding: 18px 16px;
+    .hud-top-right {
+      max-width: calc(100vw - 140px);
     }
-    .lobby-grid,
-    .roster {
-      grid-template-columns: 1fr;
+    .hide-sm,
+    .dropship-hint {
+      display: none;
     }
-    .settings-grid {
-      grid-template-columns: 1fr 1fr;
+    .hud-bottom-center {
+      bottom: 84px;
+    }
+    .customize-laptop-btn {
+      width: 68px;
+      height: 68px;
+      border-radius: 16px;
     }
   }
 </style>

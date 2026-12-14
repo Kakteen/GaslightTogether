@@ -1,16 +1,21 @@
+import { isValidCosmeticLoadout } from '../game/cosmetics';
+import { isMapId } from '../game/map';
 import type {
   ChatChannel,
+  CosmeticLoadout,
   GameSettings,
   GameState,
   KillEvent,
+  MapId,
   MeetingOutcome,
   Role,
   Vec2,
 } from '../game/types';
 
 export type ClientMessage =
-  | { type: 'hello'; version: string; name: string; color: string }
+  | { type: 'hello'; version: string; name: string; color: string; cosmetics?: CosmeticLoadout }
   | { type: 'color'; color: string }
+  | { type: 'cosmetic'; cosmetics: CosmeticLoadout }
   | { type: 'leave' }
   | { type: 'ping'; sentAt: number }
   | { type: 'pong'; sentAt: number }
@@ -60,6 +65,7 @@ export type ServerMessage =
       type: 'snapshot';
       version: number;
       matchId?: string;
+      mapId?: MapId;
       phase: string;
       selfId: string;
       players: VisiblePlayer[];
@@ -111,12 +117,14 @@ export interface VisiblePlayer extends Vec2 {
   id: string;
   name: string;
   color: string;
+  cosmetics?: CosmeticLoadout;
   alive: boolean;
   facing: number;
 }
 export interface VisibleBody extends Vec2 {
   id: string;
   color: string;
+  cosmetics?: CosmeticLoadout;
 }
 export interface CamFeedView {
   id: string;
@@ -136,13 +144,20 @@ export interface MeetingView {
   ejectedId: string | null;
   ejectedRole: Role | null;
   outcome: MeetingOutcome | null;
-  players: Array<{ id: string; name: string; color: string; alive: boolean }>;
+  players: Array<{
+    id: string;
+    name: string;
+    color: string;
+    cosmetics?: CosmeticLoadout;
+    alive: boolean;
+  }>;
 }
 
 export interface LobbyPlayer {
   id: string;
   name: string;
   color: string;
+  cosmetics?: CosmeticLoadout;
   ready: boolean;
   host: boolean;
 }
@@ -161,9 +176,11 @@ export function isClientMessage(value: unknown): value is ClientMessage {
       m.name.trim().length > 0 &&
       m.name.length <= 18 &&
       typeof m.color === 'string' &&
-      HEX_COLOR_RE.test(m.color)
+      HEX_COLOR_RE.test(m.color) &&
+      (m.cosmetics === undefined || isValidCosmeticLoadout(m.cosmetics))
     );
   if (m.type === 'color') return typeof m.color === 'string' && HEX_COLOR_RE.test(m.color);
+  if (m.type === 'cosmetic') return isValidCosmeticLoadout(m.cosmetics);
   if (m.type === 'leave') return true;
   if (m.type === 'ready') return typeof m.ready === 'boolean';
   if (m.type === 'input')
@@ -213,6 +230,8 @@ export function isServerMessage(value: unknown): value is ServerMessage {
     typeof entry === 'number' && Number.isFinite(entry);
   const isStringArray = (entry: unknown): entry is string[] =>
     Array.isArray(entry) && entry.every(isString);
+  const optionalCosmetics = (entry: unknown): boolean =>
+    entry === undefined || isValidCosmeticLoadout(entry);
   const validPlayer = (entry: unknown): entry is LobbyPlayer =>
     Boolean(
       entry &&
@@ -226,7 +245,8 @@ export function isServerMessage(value: unknown): value is ServerMessage {
       isString(entry.name) &&
       isString(entry.color) &&
       typeof entry.ready === 'boolean' &&
-      typeof entry.host === 'boolean',
+      typeof entry.host === 'boolean' &&
+      optionalCosmetics((entry as Record<string, unknown>).cosmetics),
     );
   switch (m.type) {
     case 'welcome':
@@ -296,6 +316,7 @@ export function isServerMessage(value: unknown): value is ServerMessage {
             isFinite((entry as Record<string, unknown>).x) &&
             isFinite((entry as Record<string, unknown>).y) &&
             isString((entry as Record<string, unknown>).color) &&
+            optionalCosmetics((entry as Record<string, unknown>).cosmetics) &&
             (body ||
               (isString((entry as Record<string, unknown>).name) &&
                 typeof (entry as Record<string, unknown>).alive === 'boolean' &&
@@ -339,6 +360,7 @@ export function isServerMessage(value: unknown): value is ServerMessage {
       return (
         isFinite(m.version) &&
         (m.matchId === undefined || isString(m.matchId)) &&
+        (m.mapId === undefined || isMapId(m.mapId)) &&
         isString(m.phase) &&
         isString(m.selfId) &&
         validEntities(m.players) &&

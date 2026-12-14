@@ -1,30 +1,37 @@
 import { Application, Container, Graphics, Text } from 'pixi.js';
 import {
+  DROPSHIP_MAP,
+  getMapById,
   isTileWalkable,
   isWalkable,
   pixelHeight,
   pixelWidth,
   rayRectIntersectionDist,
   STATION_MAP,
+  type GameMap,
+  type MapObstacle,
 } from '../game/map';
-import type { Vec2 } from '../game/types';
+import type { CosmeticLoadout, MapId, Vec2 } from '../game/types';
 import { THEMES, type ThemeDefinition } from '../ui/themes';
 
 export interface DrawPlayer extends Vec2 {
   id: string;
   name: string;
   color: string;
+  cosmetics?: CosmeticLoadout;
   alive: boolean;
   facing: number;
 }
 export interface DrawBody extends Vec2 {
   id: string;
   color: string;
+  cosmetics?: CosmeticLoadout;
 }
 export interface WorldSnapshot {
   players: DrawPlayer[];
   bodies: DrawBody[];
   selfId: string;
+  mapId?: MapId;
   vision: number;
   visionScale: number;
   speed: number;
@@ -50,11 +57,14 @@ export interface WorldSnapshot {
 
 interface ActorNode {
   container: Container;
+  petGfx: Graphics;
   gfx: Graphics;
   label: Text;
   walkPhase: number;
   lastPos: Vec2;
+  petPos: Vec2;
   lastDrawKey: string;
+  lastPetKey: string;
   lastLabelText: string;
   lastLabelFill: string;
 }
@@ -73,6 +83,11 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
 }
 
+function cosmeticsKey(cosmetics?: CosmeticLoadout): string {
+  if (!cosmetics) return 'none';
+  return `${cosmetics.hat}:${cosmetics.visor}:${cosmetics.skin}:${cosmetics.pet}`;
+}
+
 export class PixiWorld {
   private readonly app = new Application();
   private readonly world = new Container();
@@ -85,10 +100,13 @@ export class PixiWorld {
   private readonly darkness = new Graphics();
   private readonly selfMask = new Graphics();
   private mounted = false;
+  private currentMap: GameMap = STATION_MAP;
+  private activeMapKey = 'skeld';
   private snapshot: WorldSnapshot = {
     players: [],
     bodies: [],
     selfId: '',
+    mapId: 'skeld',
     vision: 240,
     visionScale: 1,
     speed: 165,
@@ -114,7 +132,9 @@ export class PixiWorld {
   private activeThemeId = 'aegis-orbital';
   private wallCorners: Vec2[] = [];
   private visionObstacles: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
-  private readonly obsById = new Map((STATION_MAP.obstacles ?? []).map((o) => [o.id, o]));
+  private obsById = new Map<string, MapObstacle>(
+    (STATION_MAP.obstacles ?? []).map((o) => [o.id, o]),
+  );
   private localTrail: Array<{ at: number; x: number; y: number }> = [];
   private lastLocalMoveAt = 0;
   private lastServerMoveAt = 0;
@@ -187,6 +207,23 @@ export class PixiWorld {
     }
   }
 
+  private resolveTargetMap(snap: WorldSnapshot): GameMap {
+    return snap.phase === 'lobby' ? DROPSHIP_MAP : getMapById(snap.mapId);
+  }
+
+  private envBackgroundHex(map: GameMap, theme: ThemeDefinition): string {
+    switch (map.environment) {
+      case 'sky':
+        return '#0f2342';
+      case 'snow':
+        return '#0f1b2b';
+      case 'clouds':
+        return '#161e36';
+      default:
+        return theme.world.spaceBg;
+    }
+  }
+
   async mount(): Promise<void> {
     if (this.mounted) return;
     await this.app.init({
@@ -211,8 +248,11 @@ export class PixiWorld {
       this.selfMask,
     );
     this.darkness.setMask({ mask: this.selfMask, inverse: true });
+    this.currentMap = this.resolveTargetMap(this.snapshot);
+    this.activeMapKey = this.currentMap.id;
+    this.obsById = new Map((this.currentMap.obstacles ?? []).map((o) => [o.id, o]));
     this.drawMap();
-    this.app.canvas.setAttribute('aria-label', 'Top down view of The Skeld spaceship');
+    this.app.canvas.setAttribute('aria-label', `Top down view of ${this.currentMap.name}`);
     window.addEventListener('keydown', this.keyDown);
     window.addEventListener('keyup', this.keyUp, true);
     window.addEventListener('blur', this.onBlur);
@@ -235,14 +275,43 @@ export class PixiWorld {
       this.lastServerMoveAt = performance.now();
     }
     this.snapshot = snapshot;
+    const targetMap = this.resolveTargetMap(snapshot);
     const nextThemeId = snapshot.theme?.id ?? 'aegis-orbital';
-    if (this.mounted && nextThemeId !== prevTheme) {
+    const mapChanged = targetMap.id !== this.activeMapKey;
+    if (mapChanged) {
+      this.activeMapKey = targetMap.id;
+      this.currentMap = targetMap;
+      this.obsById = new Map((targetMap.obstacles ?? []).map((o) => [o.id, o]));
+      this.remoteTrack.clear();
+      this.localTrail = [];
+      for (const node of this.actorNodes.values()) {
+        const latest = snapshot.players.find((p) => p.id === node.label.text) ?? null;
+        if (latest) {
+          node.lastPos = { x: latest.x, y: latest.y };
+        }
+        node.petPos = { x: 0, y: 0 };
+      }
+      for (const player of snapshot.players) {
+        const node = this.actorNodes.get(player.id);
+        if (node) {
+          node.lastPos = { x: player.x, y: player.y };
+        }
+      }
+    }
+    if (this.mounted && (nextThemeId !== prevTheme || mapChanged)) {
       this.activeThemeId = nextThemeId;
-      this.app.renderer.background.color = (snapshot.theme ?? THEMES['aegis-orbital']).world.spaceBg;
+      const theme = snapshot.theme ?? THEMES['aegis-orbital'];
+      this.app.renderer.background.color = this.envBackgroundHex(targetMap, theme);
+      this.app.canvas.setAttribute('aria-label', `Top down view of ${targetMap.name}`);
       this.drawMap();
     }
     this.labelsLayer.visible = snapshot.showRoomLabels !== false;
-    if (snapshot.phase !== 'playing' || snapshot.ventId || snapshot.inputDisabled) {
+    this.darkness.visible = snapshot.phase !== 'lobby';
+    if (
+      (snapshot.phase !== 'playing' && snapshot.phase !== 'lobby') ||
+      snapshot.ventId ||
+      snapshot.inputDisabled
+    ) {
       this.clearKeys();
     }
   }
@@ -261,17 +330,60 @@ export class PixiWorld {
     this.mounted = false;
   }
 
+  private drawBackdrop(map: GameMap, theme: ThemeDefinition['world'], width: number, height: number): void {
+    const bg = this.envBackgroundHex(map, { ...(this.snapshot.theme ?? THEMES['aegis-orbital']), world: theme });
+    this.floor.rect(-360, -280, width + 720, height + 560).fill({ color: bg });
+
+    if (map.environment === 'sky' || map.environment === 'clouds') {
+      const cloudColor = map.environment === 'clouds' ? '#dbeafe' : '#e0f2fe';
+      const cloudAccent = map.environment === 'clouds' ? '#fca5a5' : '#93c5fd';
+      for (let i = 0; i < 36; i += 1) {
+        const cx = ((i * 389) % (width + 520)) - 260;
+        const cy = ((i * 271) % (height + 420)) - 210;
+        const rx = 70 + (i % 4) * 34;
+        const ry = 26 + (i % 3) * 14;
+        this.floor.ellipse(cx, cy, rx, ry).fill({ color: cloudColor, alpha: 0.08 + (i % 3) * 0.03 });
+        this.floor.ellipse(cx + 28, cy + 8, rx * 0.65, ry * 0.7).fill({ color: cloudAccent, alpha: 0.06 });
+      }
+      return;
+    }
+
+    if (map.environment === 'snow') {
+      for (let i = 0; i < 42; i += 1) {
+        const sx = ((i * 337) % (width + 520)) - 260;
+        const sy = ((i * 293) % (height + 400)) - 200;
+        const rx = 44 + (i % 5) * 24;
+        const ry = 20 + (i % 4) * 11;
+        this.floor.ellipse(sx, sy, rx, ry).fill({ color: '#cbd5e1', alpha: 0.09 });
+        if (i % 5 === 0) {
+          this.floor.circle(sx - 12, sy + 6, 6 + (i % 3) * 4).fill({ color: '#64748b', alpha: 0.14 });
+        }
+      }
+      return;
+    }
+
+    // Deep space starfield (The Skeld & Dropship)
+    for (let i = 0; i < 240; i += 1) {
+      const sx = ((i * 419) % (width + 480)) - 240;
+      const sy = ((i * 643) % (height + 360)) - 180;
+      const sr = i % 9 === 0 ? 1.8 : i % 3 === 0 ? 1.2 : 0.75;
+      const starCol = i % 11 === 0 ? '#a9d6ff' : i % 7 === 0 ? '#ffe7ba' : '#eaf2f7';
+      this.floor.circle(sx, sy, sr).fill({ color: starCol, alpha: i % 4 === 0 ? 0.6 : 0.25 });
+    }
+  }
+
   private drawMap(): void {
+    const map = this.currentMap;
     const theme = (this.snapshot.theme ?? THEMES['aegis-orbital']).world;
-    const tile = STATION_MAP.tileSize;
-    const width = pixelWidth(STATION_MAP);
-    const height = pixelHeight(STATION_MAP);
+    const tile = map.tileSize;
+    const width = pixelWidth(map);
+    const height = pixelHeight(map);
 
     this.floor.clear();
     this.propsLayer.clear();
     this.labelsLayer.removeChildren().forEach((child) => child.destroy());
-    this.wallCorners = this.computeWallCorners(tile);
-    this.visionObstacles = (STATION_MAP.obstacles ?? [])
+    this.wallCorners = this.computeWallCorners(map, tile);
+    this.visionObstacles = (map.obstacles ?? [])
       .filter((obs) => obs.blocksVision && obs.shape === 'rect')
       .map((obs) => ({
         x1: obs.x * tile,
@@ -286,172 +398,169 @@ export class PixiWorld {
     this.lastDarknessKey = '';
     this.lastMaskAlive = null;
 
-    // 1. Deep space backdrop with parallax star clusters
-    this.floor.rect(-320, -240, width + 640, height + 480).fill({ color: theme.spaceBg });
-    for (let i = 0; i < 240; i += 1) {
-      const sx = ((i * 419) % (width + 480)) - 240;
-      const sy = ((i * 643) % (height + 360)) - 180;
-      const sr = i % 9 === 0 ? 1.8 : i % 3 === 0 ? 1.2 : 0.75;
-      const starCol = i % 11 === 0 ? '#a9d6ff' : i % 7 === 0 ? '#ffe7ba' : '#eaf2f7';
-      this.floor.circle(sx, sy, sr).fill({ color: starCol, alpha: i % 4 === 0 ? 0.6 : 0.25 });
-    }
+    // 1. Environment backdrop
+    this.drawBackdrop(map, theme, width, height);
 
-    // 2. Sculpted Skeld spaceship hull, wing nacelles, nose viewport & armor plating
-    if (STATION_MAP.hullPolygon && STATION_MAP.hullPolygon.length >= 3) {
-      const pts = STATION_MAP.hullPolygon.flatMap((pt) => [pt.x * tile, pt.y * tile]);
-      // Deep space drop shadow & thick outer hull silhouette
+    // 2. Sculpted exterior hull / outpost perimeter
+    if (map.hullPolygon && map.hullPolygon.length >= 3) {
+      const pts = map.hullPolygon.flatMap((pt) => [pt.x * tile, pt.y * tile]);
+      const hullFill =
+        map.environment === 'snow'
+          ? '#1a2736'
+          : map.environment === 'sky'
+            ? '#223044'
+            : map.environment === 'clouds'
+              ? '#2e2736'
+              : theme.hullColor;
       this.floor
         .poly(pts)
         .fill({ color: '#070b0f' })
         .stroke({ color: '#030608', width: 20, join: 'round' });
-      // Main armored Skeld fuselage plate
       this.floor
         .poly(pts)
-        .fill({ color: theme.hullColor })
+        .fill({ color: hullFill })
         .stroke({ color: '#0b1015', width: 7, join: 'round' });
-      // Metallic chamfered rim highlight
       this.floor.poly(pts).stroke({ color: theme.wallTrim, width: 2.2, alpha: 0.52, join: 'round' });
 
-      // Wing & fuselage structural armor seams
-      const seamColor = '#0b1015';
-      this.floor
-        .moveTo(17.8 * tile, 5.2 * tile)
-        .lineTo(17.8 * tile, 40.5 * tile)
-        .stroke({ color: seamColor, width: 2.2, alpha: 0.42 });
-      this.floor
-        .moveTo(28.4 * tile, 5.2 * tile)
-        .lineTo(28.4 * tile, 40.5 * tile)
-        .stroke({ color: seamColor, width: 1.8, alpha: 0.26 });
-      this.floor
-        .moveTo(43.6 * tile, 5.2 * tile)
-        .lineTo(43.6 * tile, 40.5 * tile)
-        .stroke({ color: seamColor, width: 1.8, alpha: 0.26 });
-      this.floor
-        .moveTo(51.4 * tile, 5.2 * tile)
-        .lineTo(52.8 * tile, 38.4 * tile)
-        .stroke({ color: seamColor, width: 2.2, alpha: 0.42 });
-      this.floor
-        .moveTo(62.4 * tile, 2.5 * tile)
-        .lineTo(62.4 * tile, 38.3 * tile)
-        .stroke({ color: seamColor, width: 2, alpha: 0.34 });
-      // Diagonal wing fairing ribs on engine cowlings & bow
-      this.floor
-        .moveTo(4.2 * tile, 14.3 * tile)
-        .lineTo(17.8 * tile, 14.3 * tile)
-        .moveTo(4.2 * tile, 28.7 * tile)
-        .lineTo(17.8 * tile, 28.7 * tile)
-        .stroke({ color: theme.wallTrim, width: 1.5, alpha: 0.24 });
-
-      // Exterior bow cockpit panoramic canopy glass & nose cannon cowlings
-      this.floor
-        .poly([
-          67.2 * tile,
-          17.0 * tile,
-          69.1 * tile,
-          17.6 * tile,
-          69.1 * tile,
-          22.4 * tile,
-          67.2 * tile,
-          23.0 * tile,
-        ])
-        .fill({ color: '#1b3d54' })
-        .stroke({ color: '#7dd3fc', width: 2, alpha: 0.72, join: 'round' });
-      // Weapons exterior twin laser barrels protruding from nose shoulder
-      for (const barrelOff of [5.8, 7.6]) {
-        const bx = (62.8 + (barrelOff - 5.8) * 1.1) * tile;
-        const by = barrelOff * tile;
+      if (map.id === 'skeld') {
+        const seamColor = '#0b1015';
         this.floor
-          .roundRect(bx, by, 26, 8, 3)
-          .fill({ color: '#42525e' })
-          .stroke({ color: '#090d11', width: 2 });
-        this.floor.circle(bx + 25, by + 4, 2.8).fill({ color: '#f87171', alpha: 0.85 });
-      }
-
-      // Navigation running beacons (port red on top wing/comms, starboard green on bottom/bow)
-      for (const beacon of [
-        { x: 6.2, y: 2.4, color: '#ef4444' },
-        { x: 30.1, y: 2.2, color: '#ef4444' },
-        { x: 62.3, y: 2.5, color: '#22c55e' },
-        { x: 62.3, y: 38.3, color: '#ef4444' },
-        { x: 6.2, y: 40.4, color: '#22c55e' },
-        { x: 52.0, y: 45.0, color: '#22c55e' },
-      ]) {
+          .moveTo(17.8 * tile, 5.2 * tile)
+          .lineTo(17.8 * tile, 40.5 * tile)
+          .stroke({ color: seamColor, width: 2.2, alpha: 0.42 });
         this.floor
-          .circle(beacon.x * tile, beacon.y * tile, 4.2)
-          .fill({ color: beacon.color, alpha: 0.85 })
-          .stroke({ color: '#070b0f', width: 1.5 });
+          .moveTo(28.4 * tile, 5.2 * tile)
+          .lineTo(28.4 * tile, 40.5 * tile)
+          .stroke({ color: seamColor, width: 1.8, alpha: 0.26 });
+        this.floor
+          .moveTo(43.6 * tile, 5.2 * tile)
+          .lineTo(43.6 * tile, 40.5 * tile)
+          .stroke({ color: seamColor, width: 1.8, alpha: 0.26 });
+        this.floor
+          .moveTo(51.4 * tile, 5.2 * tile)
+          .lineTo(52.8 * tile, 38.4 * tile)
+          .stroke({ color: seamColor, width: 2.2, alpha: 0.42 });
+        this.floor
+          .moveTo(62.4 * tile, 2.5 * tile)
+          .lineTo(62.4 * tile, 38.3 * tile)
+          .stroke({ color: seamColor, width: 2, alpha: 0.34 });
+        this.floor
+          .moveTo(4.2 * tile, 14.3 * tile)
+          .lineTo(17.8 * tile, 14.3 * tile)
+          .moveTo(4.2 * tile, 28.7 * tile)
+          .lineTo(17.8 * tile, 28.7 * tile)
+          .stroke({ color: theme.wallTrim, width: 1.5, alpha: 0.24 });
+
+        this.floor
+          .poly([
+            67.2 * tile,
+            17.0 * tile,
+            69.1 * tile,
+            17.6 * tile,
+            69.1 * tile,
+            22.4 * tile,
+            67.2 * tile,
+            23.0 * tile,
+          ])
+          .fill({ color: '#1b3d54' })
+          .stroke({ color: '#7dd3fc', width: 2, alpha: 0.72, join: 'round' });
+
+        for (const barrelOff of [5.8, 7.6]) {
+          const bx = (62.8 + (barrelOff - 5.8) * 1.1) * tile;
+          const by = barrelOff * tile;
+          this.floor
+            .roundRect(bx, by, 26, 8, 3)
+            .fill({ color: '#42525e' })
+            .stroke({ color: '#090d11', width: 2 });
+          this.floor.circle(bx + 25, by + 4, 2.8).fill({ color: '#f87171', alpha: 0.85 });
+        }
+
+        for (const beacon of [
+          { x: 6.2, y: 2.4, color: '#ef4444' },
+          { x: 30.1, y: 2.2, color: '#ef4444' },
+          { x: 62.3, y: 2.5, color: '#22c55e' },
+          { x: 62.3, y: 38.3, color: '#ef4444' },
+          { x: 6.2, y: 40.4, color: '#22c55e' },
+          { x: 52.0, y: 45.0, color: '#22c55e' },
+        ]) {
+          this.floor
+            .circle(beacon.x * tile, beacon.y * tile, 4.2)
+            .fill({ color: beacon.color, alpha: 0.85 })
+            .stroke({ color: '#070b0f', width: 1.5 });
+        }
       }
     }
 
-    // Sculpted rear thruster nacelles & nozzle bells mounted on outer stern
-    for (const thr of STATION_MAP.thrusters ?? []) {
+    // Thruster nacelles (Skeld, Dropship, Airship)
+    for (const thr of map.thrusters ?? []) {
+      const rightFacing = thr.x > map.width * 0.5;
       const tx = thr.x * tile;
       const ty = thr.y * tile;
       const th = thr.h * tile;
-      // Inner cowling shoulder
+      const dir = rightFacing ? 1 : -1;
       this.floor
-        .roundRect(tx - 24, ty - th / 2 - 4, 28, th + 8, 7)
+        .roundRect(rightFacing ? tx - 4 : tx - 24, ty - th / 2 - 4, 28, th + 8, 7)
         .fill({ color: '#27313b' })
         .stroke({ color: '#090d11', width: 3.5 });
-      // Flared thruster exhaust bell
       this.floor
         .poly([
-          tx - 20,
+          tx + dir * 20,
           ty - th * 0.42,
-          tx - 44,
+          tx + dir * 44,
           ty - th * 0.54,
-          tx - 44,
+          tx + dir * 44,
           ty + th * 0.54,
-          tx - 20,
+          tx + dir * 20,
           ty + th * 0.42,
         ])
         .fill({ color: '#1b232b' })
         .stroke({ color: '#090d11', width: 3.5, join: 'round' });
-      // Heat-sink collar ribs
       this.floor
-        .roundRect(tx - 28, ty - th * 0.36, 12, th * 0.72, 3)
+        .roundRect(rightFacing ? tx + 16 : tx - 28, ty - th * 0.36, 12, th * 0.72, 3)
         .fill({ color: '#475569' })
         .stroke({ color: theme.wallTrim, width: 1.5, alpha: 0.6 });
     }
 
-    // 3. Bright Skeld-style steel deck plating across rooms & corridors
-    for (let ty = 0; ty < STATION_MAP.height; ty += 1) {
-      for (let tx = 0; tx < STATION_MAP.width; tx += 1) {
-        if (!isTileWalkable(STATION_MAP, tx + 0.5, ty + 0.5)) continue;
+    // 3. Walkable floor deck tiles
+    const baseFloorA = map.environment === 'snow' ? '#495a6e' : theme.floorA;
+    const baseFloorB = map.environment === 'snow' ? '#425264' : theme.floorB;
+    for (let ty = 0; ty < map.height; ty += 1) {
+      for (let tx = 0; tx < map.width; tx += 1) {
+        if (!isTileWalkable(map, tx + 0.5, ty + 0.5)) continue;
         const x = tx * tile;
         const y = ty * tile;
         const checker = (tx + ty) % 2 === 0;
-        this.floor.rect(x, y, tile, tile).fill({ color: checker ? theme.floorA : theme.floorB });
+        this.floor.rect(x, y, tile, tile).fill({ color: checker ? baseFloorA : baseFloorB });
         this.floor
           .rect(x, y, tile, tile)
-          .stroke({ color: theme.floorGrid, width: 1, alpha: 0.55 });
+          .stroke({ color: theme.floorGrid, width: 1, alpha: 0.5 });
       }
     }
 
-    // 4. Per-room Skeld floor textures, markings & room labels
-    for (const room of STATION_MAP.rooms) {
+    // 4. Per-room floor treatments & room labels
+    for (const room of map.rooms) {
       const rx = room.x * tile;
       const ry = room.y * tile;
       const rw = room.w * tile;
       const rh = room.h * tile;
       const style = room.floorStyle ?? 'metal';
 
-      if (room.id === 'medbay') {
-        this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#4a8a92', alpha: 0.38 });
-        // Clinical floor cross & sterile border
+      if (room.id === 'medbay' || style === 'medbay') {
+        this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#4a8a92', alpha: 0.34 });
         this.floor
-          .rect(rx + rw / 2 - 14, ry + rh / 2 - 36, 28, 72)
+          .rect(rx + rw / 2 - 12, ry + rh / 2 - 30, 24, 60)
           .fill({ color: '#bae6fd', alpha: 0.14 });
         this.floor
-          .rect(rx + rw / 2 - 36, ry + rh / 2 - 14, 72, 28)
+          .rect(rx + rw / 2 - 30, ry + rh / 2 - 12, 60, 24)
           .fill({ color: '#bae6fd', alpha: 0.14 });
-      } else if (room.id === 'o2') {
+      } else if (room.id === 'o2' || style === 'o2') {
         this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#3b8274', alpha: 0.32 });
-      } else if (room.id === 'storage') {
+      } else if (room.id === 'snowyard' || style === 'snow') {
+        this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#cbd5e1', alpha: 0.36 });
+      } else if (room.id === 'storage' || style === 'storage') {
         this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#7d634a', alpha: 0.28 });
-        // Cargo loading lane markings
         this.floor
-          .roundRect(rx + 24, ry + 24, rw - 48, rh - 48, 8)
+          .roundRect(rx + 20, ry + 20, rw - 40, rh - 40, 8)
           .stroke({ color: '#eab308', width: 2, alpha: 0.24 });
       } else if (room.id === 'admin') {
         this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#4f7352', alpha: 0.3 });
@@ -462,40 +571,29 @@ export class PixiWorld {
         this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#584c6e', alpha: 0.28 });
       } else if (style === 'hazard') {
         this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#37414a', alpha: 0.32 });
-        // Hazard chevrons along top/machine bay edge
         for (let sx = rx + 10; sx < rx + rw - 16; sx += 18) {
           this.floor
             .moveTo(sx, ry + 6)
             .lineTo(sx + 8, ry + 14)
             .stroke({ color: '#eab308', width: 3, alpha: 0.45 });
         }
-        if (room.id === 'electrical') {
-          this.floor
-            .rect(rx + 18, ry + 18, rw - 36, rh - 36)
-            .fill({ color: '#1b2228', alpha: 0.36 });
-        }
-      } else if (room.id === 'cafeteria') {
+      } else if (room.id === 'cafeteria' || room.id === 'meeting') {
         this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#8ea1b0', alpha: 0.2 });
-        // Recessed octagonal floor ring around emergency table
         this.floor
-          .circle(rx + rw / 2, ry + rh / 2, 74)
-          .fill({ color: '#6b7d8c', alpha: 0.22 })
-          .stroke({ color: '#cbd5e1', width: 2, alpha: 0.25 });
+          .circle(rx + rw / 2, ry + rh / 2, Math.min(rw, rh) * 0.26)
+          .fill({ color: '#6b7d8c', alpha: 0.2 })
+          .stroke({ color: '#cbd5e1', width: 2, alpha: 0.24 });
       } else if (room.id === 'shields') {
         this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#394c70', alpha: 0.26 });
-      } else if (room.id === 'navigation') {
+      } else if (room.id === 'navigation' || style === 'navigation') {
         this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#2b3e52', alpha: 0.3 });
-        // Center aisle guide leading to cockpit prow
-        this.floor
-          .rect(rx + 10, ry + rh / 2 - 14, rw - 24, 28)
-          .fill({ color: '#38bdf8', alpha: 0.1 });
       } else {
         this.floor.rect(rx + 2, ry + 2, rw - 4, rh - 4).fill({ color: '#45515c', alpha: 0.2 });
       }
 
       this.floor
         .roundRect(rx + 4, ry + 4, rw - 8, rh - 8, 6)
-        .stroke({ color: room.accent ?? '#98aebf', width: 1.5, alpha: 0.3 });
+        .stroke({ color: room.accent ?? '#98aebf', width: 1.5, alpha: 0.32 });
 
       const label = new Text({
         text: room.name.toUpperCase(),
@@ -509,9 +607,9 @@ export class PixiWorld {
         },
       });
       const labelYOffset =
-        room.id === 'security' || room.id === 'o2'
+        map.id === 'skeld' && (room.id === 'security' || room.id === 'o2')
           ? 36
-          : room.id === 'cafeteria' || room.id === 'admin'
+          : map.id === 'skeld' && (room.id === 'cafeteria' || room.id === 'admin')
             ? 25
             : 12;
       label.position.set(rx + rw / 2, ry + labelYOffset);
@@ -520,19 +618,18 @@ export class PixiWorld {
       this.labelsLayer.addChild(label);
     }
 
-    // 5. Thick extruded 3D top-down Among Us walls (bevel cap + extruded south face)
-    for (let ty = 0; ty < STATION_MAP.height; ty += 1) {
-      for (let tx = 0; tx < STATION_MAP.width; tx += 1) {
-        if (!isTileWalkable(STATION_MAP, tx + 0.5, ty + 0.5)) continue;
+    // 5. Extruded 3D walls around walkable edges
+    for (let ty = 0; ty < map.height; ty += 1) {
+      for (let tx = 0; tx < map.width; tx += 1) {
+        if (!isTileWalkable(map, tx + 0.5, ty + 0.5)) continue;
         const x = tx * tile;
         const y = ty * tile;
-        const topVoid = !isTileWalkable(STATION_MAP, tx + 0.5, ty - 0.5);
-        const bottomVoid = !isTileWalkable(STATION_MAP, tx + 0.5, ty + 1.5);
-        const leftVoid = !isTileWalkable(STATION_MAP, tx - 0.5, ty + 0.5);
-        const rightVoid = !isTileWalkable(STATION_MAP, tx + 1.5, ty + 0.5);
+        const topVoid = !isTileWalkable(map, tx + 0.5, ty - 0.5);
+        const bottomVoid = !isTileWalkable(map, tx + 0.5, ty + 1.5);
+        const leftVoid = !isTileWalkable(map, tx - 0.5, ty + 0.5);
+        const rightVoid = !isTileWalkable(map, tx + 1.5, ty + 0.5);
 
         if (topVoid) {
-          // Top wall bevel cap & south-facing facade aligned cleanly to walkable edge y
           this.floor.rect(x - 3, y - 18, tile + 6, 12).fill({ color: theme.wallFill });
           this.floor.rect(x, y - 6, tile, 6).fill({ color: '#394552' });
           this.floor.moveTo(x, y).lineTo(x + tile, y).stroke({ color: '#0b1014', width: 2.2 });
@@ -577,20 +674,178 @@ export class PixiWorld {
       }
     }
 
-    this.drawRoomProps(tile);
+    this.drawRoomProps(map, tile);
   }
 
-  private drawRoomProps(tile: number): void {
+  private drawRoomProps(map: GameMap, tile: number): void {
+    if (map.id === 'skeld') {
+      this.drawSkeldProps(map, tile);
+      return;
+    }
+
     const p = this.propsLayer;
-    const obsById = new Map((STATION_MAP.obstacles ?? []).map((o) => [o.id, o]));
+
+    if (map.id === 'dropship') {
+      // Launch hatch chevrons on east bulkhead
+      for (let i = 0; i < 6; i += 1) {
+        p.rect(19.2 * tile, (6.2 + i * 0.95) * tile, 1.5 * tile, 12).fill({
+          color: i % 2 === 0 ? '#eab308' : '#1e293b',
+          alpha: 0.72,
+        });
+      }
+      // Dropship floor emblem
+      p.circle(12 * tile, 9 * tile, 42)
+        .fill({ color: '#1b2836', alpha: 0.55 })
+        .stroke({ color: '#38bdf8', width: 2, alpha: 0.45 });
+      p.circle(12 * tile, 9 * tile, 28).stroke({ color: '#94a3b8', width: 1.5, alpha: 0.35 });
+
+      // Obstacles (Customize Desk & Cargo Crates)
+      for (const obs of map.obstacles ?? []) {
+        const ox = obs.x * tile;
+        const oy = obs.y * tile;
+        const ow = (obs.w ?? 1.5) * tile;
+        const oh = (obs.h ?? 1.2) * tile;
+        if (obs.id === 'obs-drop-laptop') {
+          p.roundRect(ox, oy, ow, oh, 6)
+            .fill({ color: '#273847' })
+            .stroke({ color: '#0b1014', width: 2.5 });
+          // Dual glowing customization laptop monitors on desk
+          p.roundRect(ox + ow * 0.28, oy + 6, ow * 0.44, oh - 12, 4)
+            .fill({ color: '#0f2738' })
+            .stroke({ color: '#38bdf8', width: 2 });
+        } else {
+          p.roundRect(ox, oy, ow, oh, 5)
+            .fill({ color: '#7c5838' })
+            .stroke({ color: '#0b1014', width: 2.4 });
+          p.moveTo(ox + 6, oy + 6)
+            .lineTo(ox + ow - 6, oy + oh - 6)
+            .moveTo(ox + ow - 6, oy + 6)
+            .lineTo(ox + 6, oy + oh - 6)
+            .stroke({ color: '#0b1014', width: 1.8, alpha: 0.45 });
+        }
+      }
+
+      // Glowing Customize Pad on floor below laptop desk
+      if (map.customizeLaptop) {
+        const lx = map.customizeLaptop.x * tile;
+        const ly = map.customizeLaptop.y * tile;
+        p.roundRect(lx - 26, ly - 16, 52, 32, 8)
+          .fill({ color: '#0e2938', alpha: 0.72 })
+          .stroke({ color: '#38bdf8', width: 2, alpha: 0.85 });
+      }
+      return;
+    }
+
+    // Generic rich props for MIRA HQ, Polus, and The Airship
+    for (const obs of map.obstacles ?? []) {
+      if (obs.shape === 'circle') {
+        const cx = obs.x * tile;
+        const cy = obs.y * tile;
+        const cr = (obs.r ?? 0.8) * tile;
+        p.ellipse(cx, cy + 4, cr + 5, cr).fill({ color: '#000000', alpha: 0.22 });
+        const fill =
+          obs.kind === 'emergency-table'
+            ? '#94a3b8'
+            : obs.kind === 'shields-core'
+              ? '#1b2840'
+              : '#9fb0bd';
+        p.circle(cx, cy, cr).fill({ color: fill }).stroke({ color: '#0b1014', width: 2.4 });
+      } else {
+        const ox = obs.x * tile;
+        const oy = obs.y * tile;
+        const ow = (obs.w ?? 1.5) * tile;
+        const oh = (obs.h ?? 1.2) * tile;
+        let fill = '#334155';
+        let accent = '#0b1014';
+        if (obs.kind === 'crate') fill = '#8b6340';
+        else if (obs.kind === 'bed') fill = '#dce7ee';
+        else if (obs.kind === 'reactor-core') {
+          fill = '#1e2b38';
+          accent = '#38bdf8';
+        } else if (obs.kind === 'engine-core' || obs.kind === 'generator') {
+          fill = '#28333e';
+          accent = '#f59e0b';
+        } else if (obs.kind === 'admin-table') {
+          fill = '#22382f';
+          accent = '#4ade80';
+        } else if (obs.kind === 'analyzer' || obs.kind === 'scrubber') {
+          fill = '#1d3a34';
+          accent = '#2dd4bf';
+        }
+        p.roundRect(ox, oy, ow, oh, 6)
+          .fill({ color: fill })
+          .stroke({ color: '#0b1014', width: 2.4 });
+        if (accent !== '#0b1014') {
+          p.roundRect(ox + 6, oy + 6, Math.max(8, ow - 12), Math.max(8, oh - 12), 4).stroke({
+            color: accent,
+            width: 1.6,
+            alpha: 0.72,
+          });
+        }
+      }
+    }
+
+    // Emergency Meeting Button pedestal
+    const btnX = map.emergencyButton.x * tile;
+    const btnY = map.emergencyButton.y * tile;
+    p.roundRect(btnX - 15, btnY - 15, 30, 30, 7)
+      .fill({ color: '#1e293b' })
+      .stroke({ color: '#0b1014', width: 2 });
+    p.circle(btnX, btnY, 9.5).fill({ color: '#e63946' }).stroke({ color: '#ffd6d9', width: 2 });
+
+    // Scan floor pads
+    for (const task of map.tasks) {
+      if (task.type === 'scan') {
+        const mx = task.x * tile;
+        const my = task.y * tile;
+        p.roundRect(mx - 24, my - 18, 48, 36, 8)
+          .fill({ color: '#13272e' })
+          .stroke({ color: '#2dd4bf', width: 1.8, alpha: 0.85 });
+      }
+    }
+
+    // Vents
+    for (const vent of map.vents) {
+      const vx = vent.x * tile;
+      const vy = vent.y * tile;
+      p.roundRect(vx - 16, vy - 12, 32, 24, 4)
+        .fill({ color: '#45535e' })
+        .stroke({ color: '#0b1014', width: 2.2 });
+      p.roundRect(vx - 12, vy - 8, 24, 16, 2).fill({ color: '#1b242b' });
+      for (let s = -8; s <= 8; s += 4) {
+        p.moveTo(vx + s, vy - 7).lineTo(vx + s, vy + 7).stroke({ color: '#7d8e9c', width: 2 });
+      }
+    }
+
+    // Cameras
+    for (const cam of map.cameras ?? []) {
+      const mx = cam.mountX * tile;
+      const my = cam.mountY * tile;
+      const rad = (cam.angle * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const tx = (lx: number, ly: number) => mx + lx * cos - ly * sin;
+      const ty = (lx: number, ly: number) => my + lx * sin + ly * cos;
+      p.circle(mx, my, 5.5).fill({ color: '#334155' }).stroke({ color: '#0b1014', width: 1.8 });
+      p.poly([tx(1, -5), ty(1, -5), tx(17, -6), ty(17, -6), tx(17, 6), ty(17, 6), tx(1, 5), ty(1, 5)])
+        .fill({ color: '#cbd5e1' })
+        .stroke({ color: '#0b1014', width: 2, join: 'round' });
+      p.circle(tx(15, 0), ty(15, 0), 3.4)
+        .fill({ color: '#0f172a' })
+        .stroke({ color: '#475569', width: 1.1 });
+    }
+  }
+
+  private drawSkeldProps(map: GameMap, tile: number): void {
+    const p = this.propsLayer;
+    const obsById = this.obsById;
     const rectObs = (id: string) => {
       const o = obsById.get(id);
       return o ? { x: o.x * tile, y: o.y * tile, w: (o.w ?? 1) * tile, h: (o.h ?? 1) * tile } : null;
     };
 
-    // 1. CAFETERIA: Central Emergency Table, 4 Corner Dining Tables, Vending & NE Trash Chute
-    const btnX = STATION_MAP.emergencyButton.x * tile;
-    const btnY = STATION_MAP.emergencyButton.y * tile;
+    const btnX = map.emergencyButton.x * tile;
+    const btnY = map.emergencyButton.y * tile;
     const cafeCenterR = (obsById.get('obs-cafe-emergency')?.r ?? 1.38) * tile;
     p.ellipse(btnX, btnY + 6, cafeCenterR + 8, cafeCenterR + 2).fill({ color: '#000000', alpha: 0.28 });
     for (let i = 0; i < 6; i += 1) {
@@ -608,7 +863,6 @@ export class PixiWorld {
       .stroke({ color: '#0b1014', width: 2 });
     p.circle(btnX, btnY, 10).fill({ color: '#e63946' }).stroke({ color: '#ffd6d9', width: 2 });
 
-    // 4 symmetric circular dining tables in Cafeteria corners
     for (const id of [
       'obs-cafe-table-nw',
       'obs-cafe-table-ne',
@@ -632,7 +886,6 @@ export class PixiWorld {
       p.circle(tx + 5, ty + 3, 3).fill({ color: '#f97316' });
     }
 
-    // Cafeteria north wall beverage dispenser & NE Trash Chute
     const cafeVend = rectObs('obs-cafe-vending');
     if (cafeVend) {
       p.roundRect(cafeVend.x, cafeVend.y, cafeVend.w, cafeVend.h, 4)
@@ -652,7 +905,6 @@ export class PixiWorld {
       });
     }
 
-    // 2. MEDBAY: East Hospital Sick-Beds, SE Sample Analyzer & Walkable Bio-Scanner Floor Pad
     const medBeds = rectObs('obs-medbay-beds');
     if (medBeds) {
       for (let i = 0; i < 3; i += 1) {
@@ -675,8 +927,7 @@ export class PixiWorld {
         });
       }
     }
-    // Recessed walkable MedBay Bio-Scanner floor pad at (24.4, 15.6)
-    const scanTask = STATION_MAP.tasks.find((t) => t.id === 'medbay-scan');
+    const scanTask = map.tasks.find((t) => t.id === 'medbay-scan');
     if (scanTask) {
       const mx = scanTask.x * tile;
       const my = scanTask.y * tile;
@@ -685,7 +936,6 @@ export class PixiWorld {
         .stroke({ color: '#2dd4bf', width: 1.8, alpha: 0.8 });
     }
 
-    // 3. UPPER & 6. LOWER ENGINE: Heavy West-Bay Turbine Blocks, Wall Consoles & NE Fuel Drums
     for (const prefix of ['upper-engine', 'lower-engine'] as const) {
       const core = rectObs(`obs-${prefix}-core`);
       if (core) {
@@ -713,14 +963,12 @@ export class PixiWorld {
       }
     }
 
-    // 4. REACTOR: West Containment Manifold Wall, Flush Floor Conduits & Simon Says Panel
     const rCore = rectObs('obs-reactor-core');
     const rPedestal = rectObs('obs-reactor-pedestal');
     if (rCore) {
       p.roundRect(rCore.x, rCore.y, rCore.w, rCore.h, 10)
         .fill({ color: '#232e38' })
         .stroke({ color: '#0b1014', width: 3 });
-      // Flat floor conduits connecting reactor east face cleanly into pedestal
       p.rect(rCore.x + rCore.w - 4, rCore.y + rCore.h / 2 - 9, 26, 18)
         .fill({ color: '#1e293b' })
         .stroke({ color: '#38bdf8', width: 1.4, alpha: 0.45 });
@@ -731,7 +979,6 @@ export class PixiWorld {
         .stroke({ color: '#0b1014', width: 2.2 });
     }
 
-    // 5. SECURITY: North Wall 4-Monitor Desk, East Wall Server Rack & South Telemetry Panel
     const secDesk = rectObs('obs-security-desk');
     if (secDesk) {
       p.roundRect(secDesk.x, secDesk.y, secDesk.w, secDesk.h, 5)
@@ -751,8 +998,7 @@ export class PixiWorld {
         .stroke({ color: '#0b1014', width: 2 });
     }
 
-    // 7. ELECTRICAL: Central Tall Generator Island, West Breaker Panel & North Calibrate Rack
-    const elec = STATION_MAP.rooms.find((r) => r.id === 'electrical');
+    const elec = map.rooms.find((r) => r.id === 'electrical');
     if (elec) {
       const ex = elec.x * tile;
       const ey = elec.y * tile;
@@ -789,7 +1035,6 @@ export class PixiWorld {
         .stroke({ color: '#0b1014', width: 2 });
     }
 
-    // 8. STORAGE: Tall Central Cargo Stack, Corner Crates, SW Fuel Drums & SE Trash Chute
     for (const [id, fillCol] of [
       ['obs-storage-center-crates', '#8b6340'],
       ['obs-storage-nw-crates', '#7c5838'],
@@ -822,7 +1067,6 @@ export class PixiWorld {
         .stroke({ color: '#eab308', width: 2 });
     }
 
-    // 9. ADMIN: Center Holographic Map Table, North File Cabinets & East Card Swipe Desk
     const adminTbl = rectObs('obs-admin-table');
     if (adminTbl) {
       p.ellipse(adminTbl.x + adminTbl.w / 2, adminTbl.y + adminTbl.h + 3, adminTbl.w * 0.48, 8).fill({
@@ -846,7 +1090,6 @@ export class PixiWorld {
         .stroke({ color: '#0b1014', width: 2 });
     }
 
-    // 10. WEAPONS: East Gunner Chair & Radar Console, SW Capacitor Bank
     const gunner = obsById.get('obs-weapons-gunner');
     if (gunner) {
       const gx = gunner.x * tile;
@@ -865,7 +1108,6 @@ export class PixiWorld {
         .stroke({ color: '#0b1014', width: 2.2 });
     }
 
-    // 11. O2: NW Scrubbers, NE Intake Fan & West Filter Chute
     const o2Scrub = rectObs('obs-o2-scrubbers');
     if (o2Scrub) {
       p.roundRect(o2Scrub.x, o2Scrub.y, o2Scrub.w, o2Scrub.h, 6)
@@ -885,7 +1127,6 @@ export class PixiWorld {
         .stroke({ color: '#0b1014', width: 2 });
     }
 
-    // 12. NAVIGATION: East Prow Helm Console & Twin Pilot Seats
     const navHelm = rectObs('obs-nav-helm');
     if (navHelm) {
       p.roundRect(navHelm.x, navHelm.y, navHelm.w, navHelm.h, 9)
@@ -903,7 +1144,6 @@ export class PixiWorld {
         .stroke({ color: '#0b1014', width: 2 });
     }
 
-    // 13. SHIELDS: East-South Hexagonal Deflector Core & South Capacitor Banks
     const shieldsCore = obsById.get('obs-shields-core');
     if (shieldsCore) {
       p.circle(shieldsCore.x * tile, shieldsCore.y * tile, (shieldsCore.r ?? 0.95) * tile)
@@ -917,7 +1157,6 @@ export class PixiWorld {
         .stroke({ color: '#0b1014', width: 2.2 });
     }
 
-    // 14. COMMUNICATIONS: South Wall Radio Telemetry Rack & SW Stool
     const commsRack = rectObs('obs-comms-rack');
     if (commsRack) {
       p.roundRect(commsRack.x, commsRack.y, commsRack.w, commsRack.h, 5)
@@ -931,8 +1170,7 @@ export class PixiWorld {
         .stroke({ color: '#0b1014', width: 2 });
     }
 
-    // Vents (walkable stainless steel floor grates)
-    for (const vent of STATION_MAP.vents) {
+    for (const vent of map.vents) {
       const vx = vent.x * tile;
       const vy = vent.y * tile;
       p.roundRect(vx - 16, vy - 12, 32, 24, 4)
@@ -944,8 +1182,7 @@ export class PixiWorld {
       }
     }
 
-    // Wall-mounted hallway Security CCTV Cameras anchored onto bulkhead walls/corners
-    for (const cam of STATION_MAP.cameras ?? []) {
+    for (const cam of map.cameras ?? []) {
       const mx = cam.mountX * tile;
       const my = cam.mountY * tile;
       const rad = (cam.angle * Math.PI) / 180;
@@ -953,23 +1190,10 @@ export class PixiWorld {
       const sin = Math.sin(rad);
       const tx = (lx: number, ly: number) => mx + lx * cos - ly * sin;
       const ty = (lx: number, ly: number) => my + lx * sin + ly * cos;
-
-      // Wall anchor socket
       p.circle(mx, my, 5.5).fill({ color: '#334155' }).stroke({ color: '#0b1014', width: 1.8 });
-      // Angled white camera barrel pointing into corridor
-      p.poly([
-        tx(1, -5),
-        ty(1, -5),
-        tx(17, -6),
-        ty(17, -6),
-        tx(17, 6),
-        ty(17, 6),
-        tx(1, 5),
-        ty(1, 5),
-      ])
+      p.poly([tx(1, -5), ty(1, -5), tx(17, -6), ty(17, -6), tx(17, 6), ty(17, 6), tx(1, 5), ty(1, 5)])
         .fill({ color: '#cbd5e1' })
         .stroke({ color: '#0b1014', width: 2, join: 'round' });
-      // Dark lens aperture on front face
       p.circle(tx(15, 0), ty(15, 0), 3.4)
         .fill({ color: '#0f172a' })
         .stroke({ color: '#475569', width: 1.1 });
@@ -977,6 +1201,7 @@ export class PixiWorld {
   }
 
   private drawAnimatedMachines(tile: number): void {
+    const map = this.currentMap;
     const a = this.animatedProps;
     a.clear();
 
@@ -984,27 +1209,79 @@ export class PixiWorld {
     const t = reduced ? 0 : this.animTime * 0.001;
     const pulse = reduced ? 0.75 : 0.65 + 0.35 * Math.sin(t * 4);
     const spin = reduced ? 0.4 : t * 2.8;
-    const obsById = this.obsById;
 
     // 1. External Thruster Plasma Exhausts
-    for (let i = 0; i < (STATION_MAP.thrusters?.length ?? 0); i += 1) {
-      const thr = STATION_MAP.thrusters![i]!;
-      const tx = thr.x * tile - 44;
+    for (let i = 0; i < (map.thrusters?.length ?? 0); i += 1) {
+      const thr = map.thrusters![i]!;
+      const rightFacing = thr.x > map.width * 0.5;
+      const dir = rightFacing ? 1 : -1;
+      const tx = thr.x * tile + dir * 44;
       const ty = thr.y * tile;
       const th = thr.h * tile;
       const flicker = reduced ? 1 : 0.84 + 0.16 * Math.sin(t * 22 + i * 1.9);
-      const flameLen = (i === 1 ? 48 : 74) * flicker;
-      a.poly([tx, ty - th * 0.44, tx - flameLen, ty, tx, ty + th * 0.44]).fill({
+      const flameLen = (i === 1 ? 48 : 70) * flicker;
+      a.poly([tx, ty - th * 0.44, tx + dir * flameLen, ty, tx, ty + th * 0.44]).fill({
         color: '#38bdf8',
         alpha: 0.72,
       });
-      a.poly([tx, ty - th * 0.24, tx - flameLen * 0.65, ty, tx, ty + th * 0.24]).fill({
+      a.poly([tx, ty - th * 0.24, tx + dir * flameLen * 0.65, ty, tx, ty + th * 0.24]).fill({
         color: '#e0f2fe',
         alpha: 0.92,
       });
     }
 
-    // 2. Reactor: Dual Pulsing Blue Manifold Cores inside obs-reactor-core
+    if (map.id === 'dropship') {
+      if (map.customizeLaptop) {
+        const lx = map.customizeLaptop.x * tile;
+        const ly = map.customizeLaptop.y * tile;
+        a.roundRect(lx - 29, ly - 19, 58, 38, 10).stroke({
+          color: '#38bdf8',
+          width: 2.2,
+          alpha: 0.45 * pulse + 0.25,
+        });
+        a.circle(lx, ly - 32, 3.5).fill({ color: '#4ade80', alpha: pulse });
+      }
+      return;
+    }
+
+    const obsById = this.obsById;
+
+    if (map.id !== 'skeld') {
+      // Animate any scan pads, reactor cores, and admin tables on MIRA / Polus / Airship
+      for (const task of map.tasks) {
+        if (task.type === 'scan') {
+          const mx = task.x * tile;
+          const my = task.y * tile;
+          const scanOffset = reduced ? 0 : Math.sin(t * 2.8) * 9;
+          a.circle(mx, my, 10).fill({ color: '#10b981', alpha: 0.25 * pulse });
+          a.moveTo(mx - 16, my + scanOffset)
+            .lineTo(mx + 16, my + scanOffset)
+            .stroke({ color: '#34d399', width: 2.5, alpha: 0.9 });
+        }
+      }
+      if (map.adminTable) {
+        const ax = map.adminTable.x * tile;
+        const ay = map.adminTable.y * tile;
+        for (let d = 0; d < 3; d += 1) {
+          if (reduced || Math.floor(t * 2 + d) % 3 !== 0) {
+            a.circle(ax - 10 + d * 10, ay + (d % 2 === 0 ? -3 : 4), 2.3).fill({
+              color: '#4ade80',
+            });
+          }
+        }
+      }
+      for (const obs of map.obstacles ?? []) {
+        if (obs.kind === 'reactor-core' && obs.shape === 'rect') {
+          const rx = (obs.x + (obs.w ?? 2) / 2) * tile;
+          const ry = (obs.y + (obs.h ?? 2) / 2) * tile;
+          a.circle(rx, ry, 14 + pulse * 4).fill({ color: '#38bdf8', alpha: 0.35 * pulse });
+          a.circle(rx, ry, 8).fill({ color: '#7dd3fc' });
+        }
+      }
+      return;
+    }
+
+    // Skeld animated details
     const rCore = obsById.get('obs-reactor-core');
     if (rCore) {
       const rx = (rCore.x + (rCore.w ?? 1.95) / 2) * tile;
@@ -1027,7 +1304,6 @@ export class PixiWorld {
       });
     }
 
-    // 3. Upper & Lower Engines: Spinning Turbine Rotors centered inside obs engine cores
     for (const prefix of ['upper-engine', 'lower-engine'] as const) {
       const core = obsById.get(`obs-${prefix}-core`);
       if (core) {
@@ -1045,8 +1321,7 @@ export class PixiWorld {
       }
     }
 
-    // 4. MedBay: Sweeping Laser Scan Pad at medbay-scan & Bedside Vital Sign Monitor Blips
-    const scanTask = STATION_MAP.tasks.find((task) => task.id === 'medbay-scan');
+    const scanTask = map.tasks.find((task) => task.id === 'medbay-scan');
     if (scanTask) {
       const mx = scanTask.x * tile;
       const my = scanTask.y * tile;
@@ -1065,7 +1340,6 @@ export class PixiWorld {
       }
     }
 
-    // 5. Weapons: Rotating Targeting Radar Sweep & Moving Asteroid Blip inside obs-weapons-gunner
     const gunner = obsById.get('obs-weapons-gunner');
     if (gunner) {
       const wx = gunner.x * tile;
@@ -1079,7 +1353,6 @@ export class PixiWorld {
       });
     }
 
-    // 6. Admin: Blinking Holographic Skeld Map Table centered inside obs-admin-table
     const adminTbl = obsById.get('obs-admin-table');
     if (adminTbl) {
       const ax = (adminTbl.x + (adminTbl.w ?? 2.1) / 2) * tile;
@@ -1095,7 +1368,6 @@ export class PixiWorld {
       }
     }
 
-    // 7. O2: Bubbling Green Oxygen Scrubbers & Spinning Intake Fan
     const o2Scrub = obsById.get('obs-o2-scrubbers');
     if (o2Scrub) {
       const ox = o2Scrub.x * tile + 19;
@@ -1121,7 +1393,6 @@ export class PixiWorld {
       }
     }
 
-    // 8. Shields: Pulsing Hexagonal Deflector Array inside obs-shields-core
     const shieldsCore = obsById.get('obs-shields-core');
     if (shieldsCore) {
       const shx = shieldsCore.x * tile;
@@ -1136,7 +1407,6 @@ export class PixiWorld {
       }
     }
 
-    // 9. Security: 4 Live CCTV Screens inside obs-security-desk & Server Rack LEDs on obs-security-rack
     const secDesk = obsById.get('obs-security-desk');
     if (secDesk) {
       const sx = secDesk.x * tile + 7;
@@ -1159,7 +1429,6 @@ export class PixiWorld {
       }
     }
 
-    // 10. Communications: Oscillating Radio Sine Wave & EQ Bars inside obs-comms-rack
     const commsRack = obsById.get('obs-comms-rack');
     if (commsRack) {
       const cx = commsRack.x * tile + 42;
@@ -1179,7 +1448,6 @@ export class PixiWorld {
       }
     }
 
-    // 11. Navigation: Cockpit Telemetry Stars inside obs-nav-helm
     const navHelm = obsById.get('obs-nav-helm');
     if (navHelm) {
       const nx = (navHelm.x + (navHelm.w ?? 1.15) - 0.3) * tile;
@@ -1191,7 +1459,6 @@ export class PixiWorld {
       }
     }
 
-    // 12. Electrical: Calibrate Distributor Timing Arc on north-right rack
     const elecDist = obsById.get('obs-elec-distributor');
     if (elecDist) {
       a.circle(
@@ -1203,15 +1470,16 @@ export class PixiWorld {
   }
 
   private drawDynamicMapOverlays(): void {
-    const tile = STATION_MAP.tileSize;
+    const map = this.currentMap;
+    const tile = map.tileSize;
     const g = this.taskOverlay;
     g.clear();
+    if (map.id === 'dropship') return;
 
     const themeUi = (this.snapshot.theme ?? THEMES['aegis-orbital']).ui;
     const pulse = this.snapshot.reducedMotion ? 0.85 : 0.6 + 0.4 * Math.sin(this.animTime * 0.005);
 
-    // Tasks
-    for (const task of STATION_MAP.tasks) {
+    for (const task of map.tasks) {
       const tx = task.x * tile;
       const ty = task.y * tile;
       const isAssigned = this.snapshot.assignedTasks.includes(task.id);
@@ -1233,36 +1501,34 @@ export class PixiWorld {
       }
     }
 
-    // Electrical Power Breaker status indicator mounted on west breaker rack
-    const breakerObs = (STATION_MAP.obstacles ?? []).find((o) => o.id === 'obs-elec-breaker');
+    const breakerObs = map.id === 'skeld' ? this.obsById.get('obs-elec-breaker') : undefined;
     const sx = breakerObs
       ? (breakerObs.x + (breakerObs.w ?? 0.55) / 2) * tile
-      : STATION_MAP.powerSwitch.x * tile;
+      : map.powerSwitch.x * tile;
     const sy = breakerObs
       ? (breakerObs.y + (breakerObs.h ?? 1.5) / 2) * tile
-      : STATION_MAP.powerSwitch.y * tile;
+      : map.powerSwitch.y * tile;
     const alertColor = this.snapshot.sabotageActive ? themeUi.danger : themeUi.mint;
     g.roundRect(sx - 7, sy - 10, 14, 20, 3)
       .fill({ color: '#182224' })
       .stroke({ color: alertColor, width: 2 });
     g.circle(sx, sy, 3.8).fill({ color: alertColor, alpha: this.snapshot.sabotageActive ? pulse : 0.9 });
 
-    // Security Cams desk & Admin Table console markers
-    const secDeskObs = (STATION_MAP.obstacles ?? []).find((o) => o.id === 'obs-security-desk');
-    if (STATION_MAP.securityTerminal) {
+    const secDeskObs = map.id === 'skeld' ? this.obsById.get('obs-security-desk') : undefined;
+    if (map.securityTerminal) {
       const stx = secDeskObs
         ? (secDeskObs.x + (secDeskObs.w ?? 3.6) / 2) * tile
-        : STATION_MAP.securityTerminal.x * tile;
+        : map.securityTerminal.x * tile;
       const sty = secDeskObs
         ? (secDeskObs.y + (secDeskObs.h ?? 0.95) - 0.18) * tile
-        : STATION_MAP.securityTerminal.y * tile;
+        : map.securityTerminal.y * tile;
       g.roundRect(stx - 14, sty - 5, 28, 9, 3)
         .fill({ color: '#132a36', alpha: 0.92 })
         .stroke({ color: '#38bdf8', width: 1.5, alpha: 0.9 });
     }
-    if (STATION_MAP.adminTable) {
-      const atx = STATION_MAP.adminTable.x * tile;
-      const aty = STATION_MAP.adminTable.y * tile;
+    if (map.adminTable) {
+      const atx = map.adminTable.x * tile;
+      const aty = map.adminTable.y * tile;
       g.roundRect(atx - 24, aty - 14, 48, 28, 5).stroke({
         color: '#4ade80',
         width: 1.5,
@@ -1270,9 +1536,8 @@ export class PixiWorld {
       });
     }
 
-    // Hallway CCTV Camera blinking red REC lights anchored on wall-mounted barrels
     const camsOn = Boolean(this.snapshot.camsActive);
-    for (const cam of STATION_MAP.cameras ?? []) {
+    for (const cam of map.cameras ?? []) {
       const rad = (cam.angle * Math.PI) / 180;
       const lx = cam.mountX * tile + Math.cos(rad) * 10;
       const ly = cam.mountY * tile + Math.sin(rad) * 10;
@@ -1284,9 +1549,8 @@ export class PixiWorld {
       }
     }
 
-    // Highlight vents for impostors (and active vent hatch highlight when inside!)
     if (this.snapshot.isImpostor) {
-      for (const vent of STATION_MAP.vents) {
+      for (const vent of map.vents) {
         const isCurrent = this.snapshot.ventId === vent.id;
         g.roundRect(vent.x * tile - 17, vent.y * tile - 13, 34, 26, 5).stroke({
           color: isCurrent ? '#facc15' : '#a38ef8',
@@ -1294,6 +1558,184 @@ export class PixiWorld {
           alpha: isCurrent ? 0.95 : 0.75,
         });
       }
+    }
+  }
+
+  private drawSkinOverlay(gfx: Graphics, skin: string, bounce: number): void {
+    switch (skin) {
+      case 'mechanic':
+        gfx.roundRect(-10, -2 + bounce, 20, 10, 4).fill({ color: '#2563eb', alpha: 0.92 });
+        gfx.rect(-4, -3 + bounce, 8, 5).fill({ color: '#60a5fa' });
+        break;
+      case 'security':
+        gfx.roundRect(-10, -3 + bounce, 20, 11, 4).fill({ color: '#1e293b', alpha: 0.95 });
+        gfx.circle(5, 1 + bounce, 2.2).fill({ color: '#facc15' });
+        break;
+      case 'med-coat':
+        gfx.roundRect(-10.5, -3 + bounce, 21, 11.5, 4).fill({ color: '#f1f5f9', alpha: 0.95 });
+        gfx.rect(-1.5, -3 + bounce, 3, 11).fill({ color: '#38bdf8', alpha: 0.6 });
+        break;
+      case 'hazmat':
+        gfx.roundRect(-10.5, -2 + bounce, 21, 10.5, 4).fill({ color: '#eab308', alpha: 0.92 });
+        gfx.rect(-9.5, 2 + bounce, 19, 3).fill({ color: '#1f2937' });
+        break;
+      case 'explorer-vest':
+        gfx.roundRect(-10, -2 + bounce, 20, 10, 4).fill({ color: '#785a3a', alpha: 0.94 });
+        gfx.rect(-7, 1 + bounce, 5, 4).fill({ color: '#b48a5a' });
+        gfx.rect(2, 1 + bounce, 5, 4).fill({ color: '#b48a5a' });
+        break;
+      case 'suit-tux':
+        gfx.roundRect(-10.5, -3 + bounce, 21, 11.5, 4).fill({ color: '#111827', alpha: 0.96 });
+        gfx.poly([-3, -3 + bounce, 3, -3 + bounce, 0, 5 + bounce]).fill({ color: '#f8fafc' });
+        gfx.circle(0, -1 + bounce, 1.8).fill({ color: '#ef4444' });
+        break;
+      case 'captain':
+        gfx.roundRect(-10.5, -3 + bounce, 21, 11.5, 4).fill({ color: '#1e3a8a', alpha: 0.96 });
+        gfx.rect(-10, -3 + bounce, 5, 2.5).fill({ color: '#facc15' });
+        gfx.rect(5, -3 + bounce, 5, 2.5).fill({ color: '#facc15' });
+        break;
+      case 'cyber-armor':
+        gfx.roundRect(-10.5, -3 + bounce, 21, 11.5, 4).fill({ color: '#0f172a', alpha: 0.96 });
+        gfx.roundRect(-6, 0 + bounce, 12, 4, 2).fill({ color: '#38bdf8' });
+        break;
+    }
+  }
+
+  private drawVisorAccessory(gfx: Graphics, visor: string, visorX: number, bounce: number): void {
+    const cy = -7 + bounce;
+    const cx = visorX + 6.8;
+    switch (visor) {
+      case 'shades':
+        gfx.roundRect(visorX + 0.5, cy - 3, 12.5, 5.5, 2).fill({ color: '#090d12' }).stroke({ color: '#334155', width: 1 });
+        break;
+      case 'bandage':
+        gfx.roundRect(visorX - 4, cy + 2, 8, 3.2, 1).fill({ color: '#fde68a' }).stroke({ color: '#92400e', width: 0.8 });
+        break;
+      case 'blush':
+        gfx.ellipse(visorX + 1.5, cy + 5, 2.6, 1.4).fill({ color: '#fb7185', alpha: 0.85 });
+        gfx.ellipse(visorX + 11.5, cy + 5, 2.6, 1.4).fill({ color: '#fb7185', alpha: 0.85 });
+        break;
+      case 'mask':
+        gfx.roundRect(visorX + 1, cy + 1.5, 11.5, 5.5, 2).fill({ color: '#2dd4bf' }).stroke({ color: '#0f172a', width: 1 });
+        break;
+      case 'cyber-visor':
+        gfx.roundRect(visorX - 0.5, cy - 2.5, 14.5, 5.5, 2.5).fill({ color: '#0284c7' }).stroke({ color: '#7dd3fc', width: 1.2 });
+        gfx.rect(visorX + 2, cy - 0.5, 9, 1.5).fill({ color: '#e0f2fe' });
+        break;
+      case 'scanner-hud':
+        gfx.roundRect(visorX + 6, cy - 3.5, 8, 6, 1.5).fill({ color: '#ef4444', alpha: 0.8 }).stroke({ color: '#fca5a5', width: 1 });
+        break;
+      case 'monocle':
+        gfx.circle(cx + 2, cy, 4).stroke({ color: '#facc15', width: 1.5 });
+        break;
+      case 'star-glasses':
+        gfx.circle(visorX + 3.5, cy, 3.4).fill({ color: '#facc15' }).stroke({ color: '#0b1012', width: 1 });
+        gfx.circle(visorX + 10, cy, 3.4).fill({ color: '#facc15' }).stroke({ color: '#0b1012', width: 1 });
+        break;
+    }
+  }
+
+  private drawHat(gfx: Graphics, hat: string, bounce: number, color: string): void {
+    const topY = -15 + bounce;
+    switch (hat) {
+      case 'astronaut-cap':
+        gfx.roundRect(-8, topY - 4, 16, 6, 3).fill({ color: '#e2e8f0' }).stroke({ color: '#0b1012', width: 1.4 });
+        break;
+      case 'leaf':
+        gfx.moveTo(0, topY + 1).lineTo(0, topY - 7).stroke({ color: '#15803d', width: 2 });
+        gfx.ellipse(4, topY - 8, 5, 2.6).fill({ color: '#4ade80' }).stroke({ color: '#0b1012', width: 1.2 });
+        break;
+      case 'chef':
+        gfx.roundRect(-7, topY - 5, 14, 6, 2).fill({ color: '#f8fafc' }).stroke({ color: '#0b1012', width: 1.4 });
+        gfx.circle(-4, topY - 7, 4.5).fill({ color: '#f8fafc' }).stroke({ color: '#0b1012', width: 1.3 });
+        gfx.circle(4, topY - 7, 4.5).fill({ color: '#f8fafc' }).stroke({ color: '#0b1012', width: 1.3 });
+        gfx.circle(0, topY - 9, 5).fill({ color: '#ffffff' }).stroke({ color: '#0b1012', width: 1.3 });
+        break;
+      case 'antenna':
+        gfx.moveTo(0, topY + 1).lineTo(0, topY - 9).stroke({ color: '#94a3b8', width: 2 });
+        gfx.circle(0, topY - 10, 3).fill({ color: '#38bdf8' }).stroke({ color: '#0b1012', width: 1.2 });
+        break;
+      case 'mini-crew':
+        gfx.roundRect(-5, topY - 10, 10, 11, 5).fill({ color }).stroke({ color: '#0b1012', width: 1.4 });
+        gfx.roundRect(-1, topY - 8, 6, 3.5, 1.5).fill({ color: '#9ed7e0' });
+        break;
+      case 'cherry':
+        gfx.moveTo(0, topY + 1).lineTo(-3, topY - 8).lineTo(4, topY - 6).stroke({ color: '#15803d', width: 1.6 });
+        gfx.circle(-3.5, topY - 8, 3.2).fill({ color: '#ef4444' }).stroke({ color: '#0b1012', width: 1.1 });
+        gfx.circle(4, topY - 6, 3.2).fill({ color: '#dc2626' }).stroke({ color: '#0b1012', width: 1.1 });
+        break;
+      case 'explorer':
+        gfx.ellipse(0, topY - 1, 13, 3.2).fill({ color: '#a16207' }).stroke({ color: '#0b1012', width: 1.4 });
+        gfx.roundRect(-7, topY - 7, 14, 6.5, 3).fill({ color: '#ca8a04' }).stroke({ color: '#0b1012', width: 1.4 });
+        break;
+      case 'halo':
+        gfx.ellipse(0, topY - 7, 9, 3).stroke({ color: '#fde047', width: 2.5 });
+        break;
+      case 'plasma-crest':
+        gfx.poly([-6, topY + 1, -2, topY - 9, 2, topY - 5, 6, topY - 10, 7, topY + 1])
+          .fill({ color: '#38bdf8' })
+          .stroke({ color: '#0b1012', width: 1.4 });
+        break;
+      case 'visor-horn':
+        gfx.poly([-8, topY + 1, -11, topY - 9, -3, topY - 2]).fill({ color: '#f8fafc' }).stroke({ color: '#0b1012', width: 1.2 });
+        gfx.poly([8, topY + 1, 11, topY - 9, 3, topY - 2]).fill({ color: '#f8fafc' }).stroke({ color: '#0b1012', width: 1.2 });
+        break;
+      case 'viking':
+        gfx.roundRect(-9, topY - 6, 18, 7, 4).fill({ color: '#64748b' }).stroke({ color: '#0b1012', width: 1.5 });
+        gfx.poly([-8, topY - 3, -14, topY - 10, -7, topY - 6]).fill({ color: '#f8fafc' }).stroke({ color: '#0b1012', width: 1.2 });
+        gfx.poly([8, topY - 3, 14, topY - 10, 7, topY - 6]).fill({ color: '#f8fafc' }).stroke({ color: '#0b1012', width: 1.2 });
+        break;
+      case 'top-hat':
+        gfx.rect(-11, topY - 2, 22, 3).fill({ color: '#111827' }).stroke({ color: '#0b1012', width: 1.2 });
+        gfx.roundRect(-7, topY - 12, 14, 10, 2).fill({ color: '#1f2937' }).stroke({ color: '#0b1012', width: 1.4 });
+        gfx.rect(-7, topY - 4, 14, 2).fill({ color: '#ef4444' });
+        break;
+      case 'captain-cap':
+        gfx.roundRect(-10, topY - 6, 20, 7, 3).fill({ color: '#1e3a8a' }).stroke({ color: '#0b1012', width: 1.5 });
+        gfx.rect(-10, topY - 1, 20, 2.5).fill({ color: '#0f172a' });
+        gfx.circle(0, topY - 3.5, 2.2).fill({ color: '#facc15' });
+        break;
+      case 'crown':
+        gfx.poly([-9, topY + 1, -9, topY - 8, -4, topY - 4, 0, topY - 10, 4, topY - 4, 9, topY - 8, 9, topY + 1])
+          .fill({ color: '#facc15' })
+          .stroke({ color: '#0b1012', width: 1.5, join: 'round' });
+        gfx.circle(0, topY - 3, 1.8).fill({ color: '#ef4444' });
+        break;
+    }
+  }
+
+  private drawPet(gfx: Graphics, pet: string, bob: number): void {
+    gfx.clear();
+    if (!pet || pet === 'none') return;
+    gfx.ellipse(0, 8, 7, 2.6).fill({ color: '#000000', alpha: 0.25 });
+    switch (pet) {
+      case 'mini-bot':
+        gfx.roundRect(-6, -4 + bob, 12, 10, 2.5).fill({ color: '#64748b' }).stroke({ color: '#0b1012', width: 1.5 });
+        gfx.rect(-4, -1 + bob, 8, 3).fill({ color: '#38bdf8' });
+        gfx.moveTo(0, -4 + bob).lineTo(0, -8 + bob).stroke({ color: '#94a3b8', width: 1.5 });
+        gfx.circle(0, -8 + bob, 1.8).fill({ color: '#facc15' });
+        break;
+      case 'slime-blob':
+        gfx.roundRect(-7, -2 + bob, 14, 9, 5).fill({ color: '#4ade80' }).stroke({ color: '#0b1012', width: 1.5 });
+        gfx.circle(-2.5, 1.5 + bob, 1.4).fill({ color: '#0f172a' });
+        gfx.circle(2.5, 1.5 + bob, 1.4).fill({ color: '#0f172a' });
+        break;
+      case 'squig-alien':
+        gfx.circle(0, 1 + bob, 6.5).fill({ color: '#a855f7' }).stroke({ color: '#0b1012', width: 1.5 });
+        gfx.circle(0, 0 + bob, 2.6).fill({ color: '#f8fafc' });
+        gfx.circle(0, 0 + bob, 1.2).fill({ color: '#0f172a' });
+        break;
+      case 'astro-pup':
+        gfx.roundRect(-6.5, -2 + bob, 13, 8.5, 4).fill({ color: '#f59e0b' }).stroke({ color: '#0b1012', width: 1.5 });
+        gfx.circle(-5, -2 + bob, 2.5).fill({ color: '#b45309' });
+        gfx.circle(5, -2 + bob, 2.5).fill({ color: '#b45309' });
+        gfx.circle(-2, 1 + bob, 1.2).fill({ color: '#0f172a' });
+        gfx.circle(2, 1 + bob, 1.2).fill({ color: '#0f172a' });
+        break;
+      case 'ufo-drone':
+        gfx.ellipse(0, 1 + bob, 8.5, 3.5).fill({ color: '#94a3b8' }).stroke({ color: '#0b1012', width: 1.4 });
+        gfx.circle(0, -1 + bob, 4).fill({ color: '#38bdf8' }).stroke({ color: '#0b1012', width: 1.2 });
+        break;
     }
   }
 
@@ -1306,6 +1748,7 @@ export class PixiWorld {
     isSelf: boolean,
     isAlly: boolean,
     inVent: boolean,
+    cosmetics?: CosmeticLoadout,
   ): void {
     gfx.clear();
     const darkSuit = darkenHex(color, 0.7);
@@ -1331,14 +1774,14 @@ export class PixiWorld {
         .fill({ color, alpha: 0.55 })
         .stroke({ color: outline, width: 1.4, alpha: 0.65 });
       const visorX = facing >= 0 ? -1 : -10;
-      gfx
-        .roundRect(visorX, -11 + bob, 11, 6.5, 3.5)
-        .fill({ color: '#bce8ee', alpha: 0.7 });
+      gfx.roundRect(visorX, -11 + bob, 11, 6.5, 3.5).fill({ color: '#bce8ee', alpha: 0.7 });
+      if (cosmetics?.hat && cosmetics.hat !== 'none') {
+        this.drawHat(gfx, cosmetics.hat, bob - 2, color);
+      }
       return;
     }
 
     if (inVent) {
-      // Peeking top-of-visor silhouette inside vent grate
       gfx.circle(0, 0, 18).fill({ color: '#a38ef8', alpha: 0.2 }).stroke({ color: '#facc15', width: 2 });
       gfx
         .roundRect(-10, -10, 20, 16, 8)
@@ -1349,7 +1792,6 @@ export class PixiWorld {
       return;
     }
 
-    // Ground shadow
     gfx.ellipse(0, 15, 13, 5).fill({ color: '#000000', alpha: 0.38 });
 
     const stride = this.snapshot.reducedMotion ? 0 : Math.sin(walkPhase) * 3.5;
@@ -1357,14 +1799,12 @@ export class PixiWorld {
       ? 0
       : Math.abs(Math.cos(walkPhase)) * (Math.abs(stride) > 0.2 ? -1.5 : 0);
 
-    // Backpack pod on trailing side
     const packX = facing >= 0 ? -15 : 8;
     gfx
       .roundRect(packX, -5 + bounce, 7, 15, 3.5)
       .fill({ color: darkSuit })
       .stroke({ color: '#0b1012', width: 1.8 });
 
-    // Left and right legs
     gfx
       .roundRect(-8, 6 + stride * 0.6, 6.5, 9, 3)
       .fill({ color: darkSuit })
@@ -1374,18 +1814,17 @@ export class PixiWorld {
       .fill({ color })
       .stroke({ color: '#0b1012', width: 1.8 });
 
-    // Bean torso
     gfx
       .roundRect(-11, -15 + bounce, 22, 24, 10)
       .fill({ color })
       .stroke({ color: outline, width: outlineWidth });
 
-    // Subtle lower torso shadow band
-    gfx
-      .roundRect(-9.5, 1 + bounce, 19, 6.5, 4)
-      .fill({ color: darkSuit, alpha: 0.45 });
+    gfx.roundRect(-9.5, 1 + bounce, 19, 6.5, 4).fill({ color: darkSuit, alpha: 0.45 });
 
-    // Glossy visor oriented to facing direction
+    if (cosmetics?.skin && cosmetics.skin !== 'none') {
+      this.drawSkinOverlay(gfx, cosmetics.skin, bounce);
+    }
+
     const visorX = facing >= 0 ? -2 : -11.5;
     gfx
       .roundRect(visorX, -10.5 + bounce, 13.5, 7.5, 4)
@@ -1394,23 +1833,30 @@ export class PixiWorld {
     gfx
       .roundRect(visorX + 2.2, -9 + bounce, 7.5, 2.5, 1.5)
       .fill({ color: '#ebfcff', alpha: 0.9 });
+
+    if (cosmetics?.visor && cosmetics.visor !== 'none') {
+      this.drawVisorAccessory(gfx, cosmetics.visor, visorX, bounce);
+    }
+    if (cosmetics?.hat && cosmetics.hat !== 'none') {
+      this.drawHat(gfx, cosmetics.hat, bounce, color);
+    }
   }
 
-  private computeWallCorners(tile: number): Vec2[] {
+  private computeWallCorners(map: GameMap, tile: number): Vec2[] {
     const corners: Vec2[] = [];
-    for (let vy = 0; vy <= STATION_MAP.height; vy += 1) {
-      for (let vx = 0; vx <= STATION_MAP.width; vx += 1) {
-        const w00 = isTileWalkable(STATION_MAP, vx - 0.5, vy - 0.5) ? 1 : 0;
-        const w10 = isTileWalkable(STATION_MAP, vx + 0.5, vy - 0.5) ? 1 : 0;
-        const w01 = isTileWalkable(STATION_MAP, vx - 0.5, vy + 0.5) ? 1 : 0;
-        const w11 = isTileWalkable(STATION_MAP, vx + 0.5, vy + 0.5) ? 1 : 0;
+    for (let vy = 0; vy <= map.height; vy += 1) {
+      for (let vx = 0; vx <= map.width; vx += 1) {
+        const w00 = isTileWalkable(map, vx - 0.5, vy - 0.5) ? 1 : 0;
+        const w10 = isTileWalkable(map, vx + 0.5, vy - 0.5) ? 1 : 0;
+        const w01 = isTileWalkable(map, vx - 0.5, vy + 0.5) ? 1 : 0;
+        const w11 = isTileWalkable(map, vx + 0.5, vy + 0.5) ? 1 : 0;
         const count = w00 + w10 + w01 + w11;
         if (count === 1 || count === 3 || (count === 2 && w00 === w11)) {
           corners.push({ x: vx * tile, y: vy * tile });
         }
       }
     }
-    for (const obs of STATION_MAP.obstacles ?? []) {
+    for (const obs of map.obstacles ?? []) {
       if (!obs.blocksVision || obs.shape !== 'rect') continue;
       const x1 = obs.x * tile;
       const y1 = obs.y * tile;
@@ -1421,7 +1867,13 @@ export class PixiWorld {
     return corners;
   }
 
-  private castVisibilityRay(origin: Vec2, angle: number, radius: number, tile: number): Vec2 {
+  private castVisibilityRay(
+    map: GameMap,
+    origin: Vec2,
+    angle: number,
+    radius: number,
+    tile: number,
+  ): Vec2 {
     const cos = Math.cos(angle);
     const sin = Math.sin(angle);
     const ox = origin.x / tile;
@@ -1464,7 +1916,7 @@ export class PixiWorld {
         distTiles = maxT;
         break;
       }
-      if (!isTileWalkable(STATION_MAP, mapX + 0.5, mapY + 0.5)) {
+      if (!isTileWalkable(map, mapX + 0.5, mapY + 0.5)) {
         distTiles = nextT;
         break;
       }
@@ -1494,8 +1946,8 @@ export class PixiWorld {
     };
   }
 
-  private drawVisibilityPolygon(origin: Vec2, radius: number): void {
-    const tile = STATION_MAP.tileSize;
+  private drawVisibilityPolygon(map: GameMap, origin: Vec2, radius: number): void {
+    const tile = map.tileSize;
     this.selfMask.clear();
 
     const rawAngles: number[] = [];
@@ -1527,7 +1979,7 @@ export class PixiWorld {
     for (const angle of normalized) {
       if (angle - prevAngle < 1e-5) continue;
       prevAngle = angle;
-      const hit = this.castVisibilityRay(origin, angle, radius, tile);
+      const hit = this.castVisibilityRay(map, origin, angle, radius, tile);
       points.push(hit.x, hit.y);
     }
 
@@ -1539,6 +1991,7 @@ export class PixiWorld {
   private drawFrame(deltaMs = 16): void {
     if (!this.mounted) return;
     this.animTime += deltaMs;
+    const map = this.currentMap;
 
     const axes = {
       x:
@@ -1551,11 +2004,12 @@ export class PixiWorld {
     const magnitude = Math.hypot(axes.x, axes.y);
     const now = performance.now();
     let desiredDir: Vec2 = { x: 0, y: 0 };
-    if (
-      this.snapshot.phase === 'playing' &&
+    const canMoveLocally =
+      (this.snapshot.phase === 'playing' || this.snapshot.phase === 'lobby') &&
       !this.snapshot.ventId &&
-      !this.snapshot.inputDisabled
-    ) {
+      !this.snapshot.inputDisabled;
+
+    if (canMoveLocally) {
       if (magnitude > 0) {
         const nx = axes.x / magnitude;
         const ny = axes.y / magnitude;
@@ -1596,10 +2050,10 @@ export class PixiWorld {
     const reduced = Boolean(this.snapshot.reducedMotion);
     if (this.lastMachineDrawAt < 0 || (!reduced && this.animTime - this.lastMachineDrawAt >= 33)) {
       this.lastMachineDrawAt = this.animTime;
-      this.drawAnimatedMachines(STATION_MAP.tileSize);
+      this.drawAnimatedMachines(map.tileSize);
     }
 
-    const overlayKey = `${this.activeThemeId}|${this.snapshot.assignedTasks.join(',')}|${this.snapshot.completedTasks.join(',')}|${this.snapshot.sabotageActive}|${this.snapshot.isImpostor}|${this.snapshot.ventId ?? ''}|${Boolean(this.snapshot.camsActive)}|${Boolean(this.snapshot.highContrastOutlines)}|${reduced}`;
+    const overlayKey = `${this.activeMapKey}|${this.activeThemeId}|${this.snapshot.assignedTasks.join(',')}|${this.snapshot.completedTasks.join(',')}|${this.snapshot.sabotageActive}|${this.snapshot.isImpostor}|${this.snapshot.ventId ?? ''}|${Boolean(this.snapshot.camsActive)}|${Boolean(this.snapshot.highContrastOutlines)}|${reduced}`;
     if (
       overlayKey !== this.lastOverlayKey ||
       (!reduced && this.animTime - this.lastOverlayDrawAt >= 50)
@@ -1609,7 +2063,6 @@ export class PixiWorld {
       this.drawDynamicMapOverlays();
     }
 
-    // Draw dead bodies only when bodies list changes
     const bodiesKey = this.snapshot.bodies
       .map((b) => `${b.id}:${Math.round(b.x)},${Math.round(b.y)},${b.color}`)
       .join('|');
@@ -1635,7 +2088,6 @@ export class PixiWorld {
       }
     }
 
-    // Pool & animate player nodes
     const activeIds = new Set(this.snapshot.players.map((player) => player.id));
     for (const [id, node] of this.actorNodes) {
       if (!activeIds.has(id)) {
@@ -1653,6 +2105,7 @@ export class PixiWorld {
       let node = this.actorNodes.get(player.id);
       if (!node) {
         const container = new Container();
+        const petGfx = new Graphics();
         const gfx = new Graphics();
         const label = new Text({
           text: player.name,
@@ -1665,16 +2118,19 @@ export class PixiWorld {
           },
         });
         label.anchor.set(0.5, 1);
-        label.position.set(0, -21);
-        container.addChild(gfx, label);
+        label.position.set(0, -26);
+        container.addChild(petGfx, gfx, label);
         this.actors.addChild(container);
         node = {
           container,
+          petGfx,
           gfx,
           label,
           walkPhase: 0,
           lastPos: { x: player.x, y: player.y },
+          petPos: { x: player.facing >= 0 ? -20 : 20, y: 10 },
           lastDrawKey: '',
+          lastPetKey: '',
           lastLabelText: player.name,
           lastLabelFill: '#eff4ee',
         };
@@ -1689,7 +2145,7 @@ export class PixiWorld {
 
       if (isSelf) {
         const dirMag = Math.hypot(desiredDir.x, desiredDir.y);
-        if (isVentedSelf || this.snapshot.phase !== 'playing') {
+        if (isVentedSelf || (this.snapshot.phase !== 'playing' && this.snapshot.phase !== 'lobby')) {
           node.lastPos.x = player.x;
           node.lastPos.y = player.y;
           this.localTrail = [];
@@ -1699,25 +2155,19 @@ export class PixiWorld {
             const stepX = ((desiredDir.x / dirMag) * this.snapshot.speed * deltaMs) / 1000;
             const stepY = ((desiredDir.y / dirMag) * this.snapshot.speed * deltaMs) / 1000;
             if (!player.alive) {
-              node.lastPos.x = Math.max(
-                0,
-                Math.min(pixelWidth(STATION_MAP), node.lastPos.x + stepX),
-              );
-              node.lastPos.y = Math.max(
-                0,
-                Math.min(pixelHeight(STATION_MAP), node.lastPos.y + stepY),
-              );
-            } else if (isWalkable(STATION_MAP, node.lastPos.x + stepX, node.lastPos.y + stepY)) {
+              node.lastPos.x = Math.max(0, Math.min(pixelWidth(map), node.lastPos.x + stepX));
+              node.lastPos.y = Math.max(0, Math.min(pixelHeight(map), node.lastPos.y + stepY));
+            } else if (isWalkable(map, node.lastPos.x + stepX, node.lastPos.y + stepY)) {
               node.lastPos.x += stepX;
               node.lastPos.y += stepY;
             } else if (
               Math.abs(stepX) > 0.01 &&
-              isWalkable(STATION_MAP, node.lastPos.x + stepX, node.lastPos.y)
+              isWalkable(map, node.lastPos.x + stepX, node.lastPos.y)
             ) {
               node.lastPos.x += stepX;
             } else if (
               Math.abs(stepY) > 0.01 &&
-              isWalkable(STATION_MAP, node.lastPos.x, node.lastPos.y + stepY)
+              isWalkable(map, node.lastPos.x, node.lastPos.y + stepY)
             ) {
               node.lastPos.y += stepY;
             }
@@ -1749,7 +2199,7 @@ export class PixiWorld {
             const reconcile = 1 - Math.exp(-deltaMs / 170);
             const nextX = node.lastPos.x + (player.x - node.lastPos.x) * reconcile;
             const nextY = node.lastPos.y + (player.y - node.lastPos.y) * reconcile;
-            if (!player.alive || isWalkable(STATION_MAP, nextX, nextY)) {
+            if (!player.alive || isWalkable(map, nextX, nextY)) {
               node.lastPos.x = nextX;
               node.lastPos.y = nextY;
             } else {
@@ -1762,7 +2212,7 @@ export class PixiWorld {
               const settle = 1 - Math.exp(-deltaMs / 110);
               const nextX = node.lastPos.x + (player.x - node.lastPos.x) * settle;
               const nextY = node.lastPos.y + (player.y - node.lastPos.y) * settle;
-              if (!player.alive || isWalkable(STATION_MAP, nextX, nextY)) {
+              if (!player.alive || isWalkable(map, nextX, nextY)) {
                 node.lastPos.x = nextX;
                 node.lastPos.y = nextY;
               } else {
@@ -1830,7 +2280,7 @@ export class PixiWorld {
         const blend = 1 - Math.exp(-deltaMs / 55);
         const candX = node.lastPos.x + stepDx + (aimX - (node.lastPos.x + stepDx)) * blend;
         const candY = node.lastPos.y + stepDy + (aimY - (node.lastPos.y + stepDy)) * blend;
-        if (!player.alive || isWalkable(STATION_MAP, candX, candY)) {
+        if (!player.alive || isWalkable(map, candX, candY)) {
           node.lastPos.x = candX;
           node.lastPos.y = candY;
         } else {
@@ -1862,8 +2312,9 @@ export class PixiWorld {
         node.label.style.fill = labelFill;
       }
 
+      const cKey = cosmeticsKey(player.cosmetics);
       const animBucket = player.alive ? Math.round(node.walkPhase * 4) : ghostBobStep;
-      const drawKey = `${player.color}|${player.alive ? 1 : 0}|${localFacing >= 0 ? 1 : -1}|${animBucket}|${isSelf ? 1 : 0}|${isAlly ? 1 : 0}|${isVentedSelf ? 1 : 0}|${highContrast ? 1 : 0}|${reduced ? 1 : 0}`;
+      const drawKey = `${player.color}|${player.alive ? 1 : 0}|${localFacing >= 0 ? 1 : -1}|${animBucket}|${isSelf ? 1 : 0}|${isAlly ? 1 : 0}|${isVentedSelf ? 1 : 0}|${highContrast ? 1 : 0}|${reduced ? 1 : 0}|${cKey}`;
       if (drawKey !== node.lastDrawKey) {
         node.lastDrawKey = drawKey;
         this.drawActorShape(
@@ -1875,14 +2326,38 @@ export class PixiWorld {
           isSelf,
           isAlly,
           isVentedSelf,
+          player.cosmetics,
         );
+      }
+
+      // Smoothly trail equipped pet behind player
+      const petId = player.cosmetics?.pet ?? 'none';
+      if (player.alive && !isVentedSelf && petId !== 'none') {
+        const targetPetX = localFacing >= 0 ? -21 : 21;
+        const targetPetY = 10;
+        const petBlend = 1 - Math.exp(-deltaMs / 130);
+        node.petPos.x += (targetPetX - node.petPos.x) * petBlend;
+        node.petPos.y += (targetPetY - node.petPos.y) * petBlend;
+        node.petGfx.position.set(node.petPos.x, node.petPos.y);
+        const petBobStep = reduced ? 0 : Math.round(this.animTime * 0.015);
+        const petKey = `${petId}|${petBobStep}`;
+        if (petKey !== node.lastPetKey) {
+          node.lastPetKey = petKey;
+          const bob = reduced ? 0 : Math.sin(this.animTime * 0.008) * 2.2;
+          this.drawPet(node.petGfx, petId, bob);
+        }
+        node.petGfx.visible = true;
+      } else {
+        node.petGfx.visible = false;
       }
     }
 
     const self = this.snapshot.players.find((player) => player.id === this.snapshot.selfId);
     if (self) {
-      const scale = Math.min(this.app.screen.width / 760, this.app.screen.height / 520, 1.3);
-      this.world.scale.set(Math.max(scale, 0.55));
+      const baseScale = this.snapshot.phase === 'lobby'
+        ? Math.min(this.app.screen.width / 640, this.app.screen.height / 460, 1.45)
+        : Math.min(this.app.screen.width / 760, this.app.screen.height / 520, 1.3);
+      this.world.scale.set(Math.max(baseScale, 0.58));
       const selfNode = this.actorNodes.get(self.id);
       const camX = selfNode ? selfNode.lastPos.x : self.x;
       const camY = selfNode ? selfNode.lastPos.y : self.y;
@@ -1892,14 +2367,19 @@ export class PixiWorld {
       );
     }
 
-    // Cache darkness rect unless theme or sabotage changes
+    if (this.snapshot.phase === 'lobby') {
+      this.darkness.visible = false;
+      return;
+    }
+
+    this.darkness.visible = true;
     const worldTheme = (this.snapshot.theme ?? THEMES['aegis-orbital']).world;
-    const darknessKey = `${this.activeThemeId}|${this.snapshot.sabotageActive ? 1 : 0}`;
+    const darknessKey = `${this.activeMapKey}|${this.activeThemeId}|${this.snapshot.sabotageActive ? 1 : 0}`;
     if (darknessKey !== this.lastDarknessKey) {
       this.lastDarknessKey = darknessKey;
       this.darkness
         .clear()
-        .rect(-320, -240, pixelWidth(STATION_MAP) + 640, pixelHeight(STATION_MAP) + 480)
+        .rect(-360, -280, pixelWidth(map) + 720, pixelHeight(map) + 560)
         .fill({
           color: this.snapshot.sabotageActive ? worldTheme.sabotageDarkness : worldTheme.darknessColor,
           alpha: 0.78,
@@ -1925,10 +2405,10 @@ export class PixiWorld {
         if (!self.alive) {
           this.selfMask
             .clear()
-            .rect(-320, -240, pixelWidth(STATION_MAP) + 640, pixelHeight(STATION_MAP) + 480)
+            .rect(-360, -280, pixelWidth(map) + 720, pixelHeight(map) + 560)
             .fill({ color: '#ffffff' });
         } else {
-          this.drawVisibilityPolygon(origin, radius);
+          this.drawVisibilityPolygon(map, origin, radius);
         }
       }
     }

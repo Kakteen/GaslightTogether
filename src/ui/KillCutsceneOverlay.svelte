@@ -6,10 +6,12 @@
   let {
     killEvent,
     perspective,
+    reducedMotion = false,
     onDone,
   }: {
     killEvent: KillEvent;
     perspective: 'killer' | 'victim';
+    reducedMotion?: boolean;
     onDone: () => void;
   } = $props();
 
@@ -17,7 +19,7 @@
 
   onMount(() => {
     playKillSting();
-    doneTimer = window.setTimeout(onDone, 1950);
+    doneTimer = window.setTimeout(onDone, reducedMotion ? 1150 : 1950);
   });
 
   onDestroy(() => {
@@ -27,6 +29,7 @@
 
 <div
   class="kill-backdrop"
+  class:reduced={reducedMotion}
   role="dialog"
   aria-modal="true"
   aria-label={perspective === 'victim' ? 'Eliminated by impostor' : 'Crewmate eliminated'}
@@ -35,7 +38,9 @@
   <div class="cinema-bar bottom"></div>
 
   <div class="kill-stage">
-    <div class="slash-flash" aria-hidden="true"></div>
+    {#if !reducedMotion}
+      <div class="slash-flash" aria-hidden="true"></div>
+    {/if}
 
     <svg viewBox="0 0 440 200" class="kill-svg" aria-hidden="true">
       <defs>
@@ -48,20 +53,16 @@
       <rect x="0" y="0" width="440" height="200" fill="url(#crimsonAura)" />
       <line x1="20" y1="158" x2="420" y2="158" stroke="#ef4444" stroke-width="2" opacity="0.35" />
 
-      <!-- Killer Bean lunging from left -->
       <g class="killer-actor" transform="translate(122, 74)">
         <rect x="-24" y="16" width="14" height="34" rx="6" fill={killEvent.killerColor} opacity="0.78" stroke="#0b1014" stroke-width="3" />
         <rect x="-8" y="46" width="15" height="20" rx="5" fill={killEvent.killerColor} stroke="#0b1014" stroke-width="3" />
         <rect x="13" y="46" width="15" height="20" rx="5" fill={killEvent.killerColor} stroke="#0b1014" stroke-width="3" />
         <rect x="-13" y="0" width="46" height="54" rx="21" fill={killEvent.killerColor} stroke="#0b1014" stroke-width="3.5" />
         <rect x="6" y="11" width="30" height="16" rx="8" fill="#bae6fd" stroke="#0b1014" stroke-width="3" />
-        <!-- Red impostor eye glint -->
         <circle cx="24" cy="19" r="3.5" fill="#ef4444" />
-        <!-- Dagger blade -->
         <polygon points="34,26 88,16 40,38" fill="#e2e8f0" stroke="#0f172a" stroke-width="2.5" />
       </g>
 
-      <!-- Victim lower half + bone stub -->
       <g class="victim-bottom" transform="translate(274, 108)">
         <rect x="-20" y="14" width="14" height="20" rx="5" fill={killEvent.victimColor} stroke="#0b1014" stroke-width="3" />
         <rect x="3" y="14" width="14" height="20" rx="5" fill={killEvent.victimColor} stroke="#0b1014" stroke-width="3" />
@@ -71,13 +72,11 @@
         <circle cx="3" cy="-12" r="4.5" fill="#f8fafc" stroke="#0b1014" stroke-width="2" />
       </g>
 
-      <!-- Victim upper torso knocked back -->
       <g class="victim-top" transform="translate(292, 66)">
         <rect x="-12" y="2" width="42" height="32" rx="16" fill={killEvent.victimColor} stroke="#0b1014" stroke-width="3" />
         <rect x="4" y="10" width="26" height="14" rx="7" fill="#bae6fd" stroke="#0b1014" stroke-width="2.5" />
       </g>
 
-      <!-- Dramatic slash arc -->
       <path
         class="slash-arc"
         d="M 185 48 Q 258 88 338 142"
@@ -99,16 +98,16 @@
 
     <div class="kill-caption">
       <span class="kill-eyebrow">
-        {perspective === 'victim' ? 'DEAD BODY · GHOST PROTOCOL ACTIVE' : 'TARGET ELIMINATED'}
+        {perspective === 'victim' ? 'Eliminated · Ghost protocol active' : 'Target eliminated'}
       </span>
       <h2>
         {perspective === 'victim'
-          ? `KILLED BY ${killEvent.killerName.toUpperCase()}`
-          : `${killEvent.victimName.toUpperCase()} SILENCED`}
+          ? `Killed by ${killEvent.killerName}`
+          : `${killEvent.victimName} Silenced`}
       </h2>
     </div>
 
-    <button class="kill-skip-btn" onclick={onDone}>CONTINUE</button>
+    <button type="button" class="kill-skip-btn" onclick={onDone}>Continue</button>
   </div>
 </div>
 
@@ -123,6 +122,9 @@
     padding: 20px;
     overflow: hidden;
     animation: frame-shake 420ms ease-out;
+  }
+  .kill-backdrop.reduced {
+    animation: none;
   }
   .cinema-bar {
     position: absolute;
@@ -178,32 +180,28 @@
     gap: 4px;
   }
   .kill-eyebrow {
-    font-family: var(--mono);
-    font-size: 11px;
+    font-size: 12.5px;
     font-weight: 700;
-    letter-spacing: 0.14em;
     color: #fca5a5;
   }
   .kill-caption h2 {
     margin: 0;
     font-family: var(--display);
-    font-size: clamp(1.75rem, 4.5vw, 2.5rem);
-    font-weight: 900;
+    font-size: clamp(1.8rem, 4.5vw, 2.5rem);
+    font-weight: 800;
     color: #ef4444;
-    letter-spacing: 0.04em;
+    letter-spacing: -0.02em;
     text-shadow: 0 4px 20px rgba(239, 68, 68, 0.55);
   }
   .kill-skip-btn {
-    min-height: 36px;
-    padding: 8px 16px;
+    min-height: 38px;
+    padding: 0 18px;
     border: 1px solid rgba(239, 68, 68, 0.5);
-    border-radius: 8px;
+    border-radius: 9px;
     background: rgba(44, 10, 14, 0.86);
     color: #fee2e2;
-    font-family: var(--mono);
-    font-size: 10px;
+    font-size: 13px;
     font-weight: 700;
-    letter-spacing: 0.08em;
   }
   @keyframes frame-shake {
     0% { transform: translate(0, 0); }

@@ -2,12 +2,24 @@ export type Role = 'crew' | 'impostor';
 export type Phase = 'lobby' | 'role-reveal' | 'playing' | 'meeting' | 'ended';
 export type MeetingOutcome = 'ejected' | 'tie' | 'skipped';
 export type ChatChannel = 'crew' | 'ghost';
+export type MapId = 'skeld' | 'mira' | 'polus' | 'airship';
 export type Vec2 = { x: number; y: number };
+
+export type CosmeticSlot = 'hat' | 'visor' | 'skin' | 'pet' | 'nameplate';
+
+export interface CosmeticLoadout {
+  hat: string;
+  visor: string;
+  skin: string;
+  pet: string;
+  nameplate: string;
+}
 
 export interface PlayerState {
   id: string;
   name: string;
   color: string;
+  cosmetics?: CosmeticLoadout;
   role: Role;
   position: Vec2;
   facing: number;
@@ -24,6 +36,7 @@ export interface PlayerState {
 }
 
 export interface GameSettings {
+  mapId?: MapId;
   maxPlayers: number;
   impostors: number;
   speed: number;
@@ -39,6 +52,7 @@ export interface GameSettings {
 export interface BodyState {
   id: string;
   color: string;
+  cosmetics?: CosmeticLoadout;
   position: Vec2;
   reported: boolean;
 }
@@ -68,6 +82,7 @@ export interface KillEvent {
 export interface GameState {
   version: number;
   matchId: string;
+  mapId?: MapId;
   phase: Phase;
   hostId: string;
   players: Record<string, PlayerState>;

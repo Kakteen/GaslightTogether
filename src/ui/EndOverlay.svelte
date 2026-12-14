@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import type { MatchRewardSummary } from '../game/cosmicubes';
   import type { LobbyPlayer, ServerMessage } from '../net/protocol';
   import CrewAvatar from './CrewAvatar.svelte';
   import { playEndSting } from './sound';
@@ -10,6 +11,8 @@
     winner,
     ownRole = 'crew',
     message,
+    mapName = 'The Skeld',
+    rewardSummary = null,
     revealedRoles,
     players,
     isHost,
@@ -20,6 +23,8 @@
     winner: Snapshot['winner'];
     ownRole?: 'crew' | 'impostor' | null;
     message: string;
+    mapName?: string;
+    rewardSummary?: MatchRewardSummary | null;
     revealedRoles: NonNullable<Snapshot['revealedRoles']>;
     players: LobbyPlayer[];
     isHost: boolean;
@@ -47,7 +52,7 @@
 
   <div class="end-card" role="dialog" aria-modal="true" aria-labelledby="end-heading">
     <span class="end-eyebrow">
-      {winner === 'impostor' ? 'IMPOSTORS TOOK CONTROL' : 'CREWMATES SECURED THE SKELD'}
+      {winner === 'impostor' ? `Impostors took ${mapName}` : `Crewmates secured ${mapName}`}
     </span>
 
     <h1
@@ -57,18 +62,28 @@
       class:impostor-win={didWin && impostorWinTheme}
       class:defeat={!didWin}
     >
-      {didWin ? 'VICTORY' : 'DEFEAT'}
+      {didWin ? 'Victory' : 'Defeat'}
     </h1>
 
     <p class="end-summary">{message}</p>
 
-    <!-- Classic Among Us Hero Winning Team Lineup -->
+    {#if rewardSummary}
+      <div class="reward-strip" role="status">
+        <span>Match Rewards:</span>
+        <strong>+{rewardSummary.beans} Beans</strong>
+        {#if rewardSummary.pods > 0 && rewardSummary.cubeName}
+          <strong>+{rewardSummary.pods} Pods ({rewardSummary.cubeName})</strong>
+        {/if}
+      </div>
+    {/if}
+
     <div class="hero-lineup" aria-label="Winning faction lineup">
       {#each winningTeam as hero, idx (hero.id)}
         {@const member = players.find((player) => player.id === hero.id)}
         <div class="hero-slot" style={`--delay:${idx * 70}ms`}>
           <CrewAvatar
             color={member?.color ?? '#64748b'}
+            cosmetics={member?.cosmetics}
             alive={true}
             size={idx === 0 ? 64 : 56}
             ally={hero.role === 'impostor'}
@@ -86,13 +101,14 @@
         <div class="role-result" class:impostor-role={revealed.role === 'impostor'}>
           <CrewAvatar
             color={member?.color ?? '#64748b'}
+            cosmetics={member?.cosmetics}
             alive={true}
             size={26}
             ally={revealed.role === 'impostor'}
           />
           <div class="result-meta">
             <strong>{member?.name ?? revealed.id}</strong>
-            <span>{revealed.role.toUpperCase()}</span>
+            <span>{revealed.role === 'impostor' ? 'Impostor' : 'Crewmate'}</span>
           </div>
         </div>
       {/each}
@@ -100,12 +116,12 @@
 
     <div class="end-actions-row">
       {#if previewMode && onDismissPreview}
-        <button class="end-action secondary" onclick={onDismissPreview}>
-          CLOSE FX PREVIEW
+        <button type="button" class="end-action secondary" onclick={onDismissPreview}>
+          Close Preview
         </button>
       {/if}
-      <button class="end-action" onclick={onReturn}>
-        {isHost ? 'Play Again · Return to Lobby' : 'Leave Room'}
+      <button type="button" class="end-action" onclick={onReturn}>
+        {isHost ? 'Play Again · Return to Dropship' : 'Leave Room'}
       </button>
     </div>
   </div>
@@ -147,6 +163,7 @@
     border: 1px solid rgba(148, 163, 184, 0.28);
     border-radius: 18px;
     background: rgba(12, 18, 25, 0.94);
+    color: #f1f5f9;
     text-align: center;
     display: grid;
     gap: 12px;
@@ -154,17 +171,16 @@
     animation: end-rise 220ms cubic-bezier(0.2, 1, 0.3, 1);
   }
   .end-eyebrow {
-    font-family: var(--mono);
-    font-size: 10px;
-    letter-spacing: 0.14em;
+    font-size: 13px;
+    font-weight: 600;
     color: #cbd5e1;
   }
   .end-banner-title {
     margin: 0;
     font-family: var(--display);
-    font-size: clamp(2.4rem, 6vw, 4rem);
-    font-weight: 900;
-    letter-spacing: 0.1em;
+    font-size: clamp(2.5rem, 6vw, 4.1rem);
+    font-weight: 800;
+    letter-spacing: -0.02em;
     line-height: 1;
   }
   .end-banner-title.victory {
@@ -187,9 +203,27 @@
   }
   .end-summary {
     margin: 0;
-    color: var(--text);
+    color: #cbd5e1;
     font-size: 14px;
     line-height: 1.5;
+  }
+  .reward-strip {
+    display: inline-flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+    gap: 10px;
+    margin: 2px auto 0;
+    padding: 8px 14px;
+    border: 1px solid rgba(250, 204, 21, 0.42);
+    border-radius: 10px;
+    background: rgba(34, 26, 8, 0.72);
+    font-size: 12.5px;
+    color: #e2e8f0;
+  }
+  .reward-strip strong {
+    color: #fde047;
+    font-family: var(--mono);
   }
   .hero-lineup {
     display: flex;
@@ -197,8 +231,8 @@
     justify-content: center;
     align-items: flex-end;
     gap: 20px;
-    margin: 10px 0 4px;
-    padding: 14px 12px;
+    margin: 8px 0 4px;
+    padding: 16px 14px;
     border-radius: 12px;
     background: rgba(16, 24, 34, 0.85);
     border: 1px solid rgba(148, 163, 184, 0.22);
@@ -211,8 +245,8 @@
     animation-delay: var(--delay);
   }
   .hero-slot strong {
-    font-family: var(--mono);
-    font-size: 11px;
+    font-size: 13px;
+    font-weight: 600;
     color: #e2e8f0;
   }
   .hero-slot strong.impostor-name {
@@ -228,15 +262,15 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 8px 10px;
-    border: 1px solid var(--line);
+    padding: 9px 11px;
+    border: 1px solid rgba(148, 163, 184, 0.2);
     border-radius: 10px;
-    background: var(--surface);
+    background: rgba(20, 29, 40, 0.72);
     text-align: left;
   }
   .role-result.impostor-role {
-    border-color: var(--coral);
-    background: var(--surface-alt);
+    border-color: rgba(239, 68, 68, 0.45);
+    background: rgba(45, 16, 22, 0.72);
   }
   .result-meta {
     min-width: 0;
@@ -244,20 +278,19 @@
     gap: 2px;
   }
   .result-meta strong {
-    font-size: 12px;
-    color: var(--text-strong);
+    font-size: 13px;
+    color: #f8fafc;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .result-meta span {
-    font-family: var(--mono);
-    font-size: 9px;
-    color: var(--mint);
-    letter-spacing: 0.06em;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #4cc9a5;
   }
   .role-result.impostor-role .result-meta span {
-    color: var(--coral);
+    color: #fca5a5;
   }
   .end-actions-row {
     display: flex;
@@ -267,21 +300,20 @@
   }
   .end-action {
     min-height: 44px;
-    padding: 12px 20px;
+    padding: 0 22px;
     border: 0;
     border-radius: 10px;
     background: var(--acid);
     color: var(--accent-text);
-    font-family: var(--mono);
-    font-size: 12px;
+    font-family: var(--display);
+    font-size: 14px;
     font-weight: 700;
-    letter-spacing: 0.06em;
     white-space: nowrap;
   }
   .end-action.secondary {
-    background: var(--surface);
-    color: var(--text-strong);
-    border: 1px solid var(--line);
+    background: rgba(24, 34, 46, 0.9);
+    color: #f8fafc;
+    border: 1px solid rgba(148, 163, 184, 0.3);
   }
   @keyframes end-rise {
     from {

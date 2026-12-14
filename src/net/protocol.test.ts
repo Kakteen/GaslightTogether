@@ -634,5 +634,71 @@ describe('MQTT binary codec, network settings, and RTT ping echo', () => {
     const snap = sent.find((entry) => entry.target === 'p2' && entry.message.type === 'snapshot');
     expect(snap?.message.type === 'snapshot' ? snap.message.ackSeq : undefined).toBe(42);
   });
+
+  it('validates cosmetic messages, snapshot mapId, and runs walkable Dropship lobby on GameHost', () => {
+    expect(
+      isClientMessage({
+        type: 'cosmetic',
+        cosmetics: {
+          hat: 'chef',
+          visor: 'shades',
+          skin: 'security',
+          pet: 'mini-bot',
+          nameplate: 'stars-drift',
+        },
+      }),
+    ).toBe(true);
+    expect(
+      isClientMessage({
+        type: 'cosmetic',
+        cosmetics: { hat: 'invalid-hat', visor: 'none', skin: 'none', pet: 'none', nameplate: 'default' },
+      }),
+    ).toBe(false);
+
+    const roster: LobbyPlayer[] = [
+      {
+        id: 'p1',
+        name: 'Alpha',
+        color: '#f06b55',
+        cosmetics: { hat: 'chef', visor: 'none', skin: 'none', pet: 'none', nameplate: 'default' },
+        ready: true,
+        host: true,
+      },
+      { id: 'p2', name: 'Beta', color: '#4cc9a5', ready: false, host: false },
+    ];
+    const sent: Array<{ target?: string; message: import('./protocol').ServerMessage }> = [];
+    const host = new GameHost(
+      'p1',
+      () => roster,
+      (message, target) => sent.push({ target, message }),
+      () => ({ ...DEFAULT_SETTINGS, mapId: 'polus' }),
+    );
+    let selfSnap: Extract<import('./protocol').ServerMessage, { type: 'snapshot' }> | undefined;
+    host.onSnapshot((msg) => {
+      if (msg.type === 'snapshot') selfSnap = msg;
+    });
+
+    host.enterLobby(1000);
+    expect(selfSnap?.phase).toBe('lobby');
+    expect(selfSnap?.mapId).toBe('polus');
+    expect(selfSnap?.players.find((p) => p.id === 'p1')?.cosmetics?.hat).toBe('chef');
+
+    const beforePos = selfSnap!.players.find((p) => p.id === 'p2')!;
+    host.receive('p2', { type: 'input', dx: 1, dy: 0, seq: 11 }, 1050);
+    host.tick(1100);
+    host.stop();
+
+    const p2Snap = [...sent]
+      .reverse()
+      .find((entry) => entry.target === 'p2' && entry.message.type === 'snapshot');
+    expect(p2Snap?.message.type === 'snapshot').toBe(true);
+    if (p2Snap?.message.type === 'snapshot') {
+      expect(p2Snap.message.phase).toBe('lobby');
+      expect(p2Snap.message.ackSeq).toBe(11);
+      const afterPos = p2Snap.message.players.find((p) => p.id === 'p2')!;
+      expect(afterPos.x).toBeGreaterThan(beforePos.x);
+    }
+  });
 });
+
 

@@ -1,13 +1,18 @@
 <script lang="ts">
-  import { STATION_MAP } from '../game/map';
+  import { getMapById } from '../game/map';
+  import type { MapId } from '../game/types';
 
   let {
+    mapId = 'skeld',
     roomCounts,
     onClose,
   }: {
+    mapId?: MapId;
     roomCounts: Record<string, number>;
     onClose: () => void;
   } = $props();
+
+  const map = $derived(getMapById(mapId));
 
   const totalTracked = $derived(
     Object.values(roomCounts).reduce((sum, count) => sum + count, 0),
@@ -56,26 +61,28 @@
   >
     <header class="admin-head">
       <div>
-        <p class="eyebrow">ADMIN TABLE · REAL-TIME OCCUPANCY SENSOR</p>
-        <h3 id="admin-map-title">Skeld Room Location Tracker</h3>
+        <p class="eyebrow">Admin Table · Real-Time Occupancy Sensor</p>
+        <h3 id="admin-map-title">{map.name} Location Tracker</h3>
       </div>
       <div class="head-right">
-        <span class="total-badge">{totalTracked} IN ROOMS</span>
-        <button class="close-btn" aria-label="Close Admin map" onclick={onClose}>CLOSE (E)</button>
+        <span class="total-badge">{totalTracked} in rooms</span>
+        <button type="button" class="close-btn" aria-label="Close Admin map" onclick={onClose}>
+          Close (E)
+        </button>
       </div>
     </header>
 
     <svg
       class="admin-svg"
-      viewBox={`0 0 ${STATION_MAP.width} ${STATION_MAP.height}`}
+      viewBox={`0 0 ${map.width} ${map.height}`}
       role="img"
       aria-label="Admin map showing anonymous crew occupancy counts per room"
     >
-      <rect width={STATION_MAP.width} height={STATION_MAP.height} fill="#071210" rx="1.2" />
+      <rect width={map.width} height={map.height} fill="#071210" rx="1.2" />
 
-      {#if STATION_MAP.hullPolygon}
+      {#if map.hullPolygon}
         <polygon
-          points={STATION_MAP.hullPolygon.map((pt) => `${pt.x},${pt.y}`).join(' ')}
+          points={map.hullPolygon.map((pt) => `${pt.x},${pt.y}`).join(' ')}
           fill="#0c1f1a"
           stroke="#2dd4bf"
           stroke-opacity="0.35"
@@ -84,7 +91,7 @@
         />
       {/if}
 
-      {#each STATION_MAP.walkable as rect, i (`aw-${i}`)}
+      {#each map.walkable as rect, i (`aw-${i}`)}
         <rect
           x={rect.x}
           y={rect.y}
@@ -97,7 +104,7 @@
         />
       {/each}
 
-      {#each STATION_MAP.rooms as room (room.id)}
+      {#each map.rooms as room (room.id)}
         {@const count = roomCounts[room.id] ?? 0}
         {@const cx = room.x + room.w / 2}
         {@const cy = room.y + room.h / 2 + 0.55}
@@ -118,14 +125,13 @@
           y={room.y + 1.25}
           text-anchor="middle"
           font-size="1.02"
-          font-family="JetBrains Mono, monospace"
+          font-family="Plus Jakarta Sans, sans-serif"
           font-weight="700"
           fill={count > 0 ? '#ccfbf1' : '#7aa89d'}
         >
-          {room.name.toUpperCase()}
+          {room.name}
         </text>
 
-        <!-- Anonymous Skeld crewmate blips for each occupant/body in the room -->
         {#each iconOffsets(count) as off, idx (`blip-${room.id}-${idx}`)}
           <g transform={`translate(${cx + off.dx}, ${cy + off.dy})`}>
             <rect
@@ -158,14 +164,14 @@
       {/each}
     </svg>
 
-    <footer class="admin-foot">
-      <span>Anonymous bio-signature tracker — corridors & identity colors are hidden.</span>
+    <div class="admin-foot">
+      <span>Anonymous bio-signature tracker — corridors &amp; identity colors are hidden.</span>
       <span class="room-pills">
-        {#each STATION_MAP.rooms.filter((r) => (roomCounts[r.id] ?? 0) > 0) as activeRoom (activeRoom.id)}
+        {#each map.rooms.filter((r) => (roomCounts[r.id] ?? 0) > 0) as activeRoom (activeRoom.id)}
           <b>{activeRoom.name}: {roomCounts[activeRoom.id]}</b>
         {/each}
       </span>
-    </footer>
+    </div>
   </div>
 </div>
 
@@ -174,7 +180,7 @@
     position: fixed;
     inset: 0;
     z-index: 30;
-    background: rgba(4, 10, 8, 0.82);
+    background: rgba(4, 10, 8, 0.8);
     backdrop-filter: blur(5px);
     display: grid;
     place-items: center;
@@ -182,11 +188,11 @@
   }
   .admin-modal {
     width: min(100%, 840px);
-    padding: 18px 20px 18px;
-    border: 1px solid #2dd4bf55;
-    border-radius: 14px;
-    background: #0a1815;
-    color: #d9f5ee;
+    padding: 18px 20px;
+    border: 1px solid color-mix(in srgb, var(--mint) 45%, var(--line));
+    border-radius: 15px;
+    background: var(--panel);
+    color: var(--text);
     box-shadow: 0 28px 90px rgba(0, 0, 0, 0.65);
   }
   .admin-head {
@@ -196,11 +202,18 @@
     gap: 12px;
     margin-bottom: 12px;
   }
+  .eyebrow {
+    margin: 0 0 2px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--mint);
+  }
   .admin-head h3 {
     margin: 0;
     font-family: var(--display);
-    font-size: 22px;
-    color: #ecfdf5;
+    font-size: 21px;
+    font-weight: 800;
+    color: var(--text-strong);
   }
   .head-right {
     display: flex;
@@ -209,30 +222,35 @@
   }
   .total-badge {
     padding: 5px 10px;
-    border-radius: 6px;
-    background: #134e4a;
-    color: #99f6e4;
+    border-radius: 7px;
+    border: 1px solid color-mix(in srgb, var(--mint) 40%, var(--line));
+    background: var(--surface);
+    color: var(--mint);
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: 11.5px;
     font-weight: 700;
+    font-variant-numeric: tabular-nums;
   }
   .close-btn {
     min-height: 36px;
-    padding: 6px 12px;
-    border-radius: 8px;
-    border: 1px solid #2dd4bf55;
-    background: #112924;
-    color: #ecfdf5;
-    font-family: var(--mono);
-    font-size: 11px;
+    padding: 0 13px;
+    border-radius: 9px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--text-strong);
+    font-size: 12.5px;
     font-weight: 600;
+  }
+  .close-btn:hover {
+    border-color: var(--mint);
+    color: var(--mint);
   }
   .admin-svg {
     display: block;
     width: 100%;
     height: auto;
     border-radius: 10px;
-    border: 1px solid #2dd4bf44;
+    border: 1px solid color-mix(in srgb, var(--mint) 35%, var(--line));
   }
   .admin-foot {
     margin-top: 10px;
@@ -240,15 +258,15 @@
     flex-wrap: wrap;
     justify-content: space-between;
     gap: 8px;
-    font-size: 11.5px;
-    color: #8bb8ad;
+    font-size: 12px;
+    color: var(--muted);
   }
   .room-pills {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
     font-family: var(--mono);
-    font-size: 11px;
-    color: #fde047;
+    font-size: 11.5px;
+    color: var(--acid);
   }
 </style>

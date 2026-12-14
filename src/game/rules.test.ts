@@ -432,3 +432,136 @@ describe('meeting votes, continuation, and win conditions', () => {
     expect(medCam?.players.map((p) => p.id)).not.toContain('a');
   });
 });
+
+describe('Dropship lobby and 4 playable maps', () => {
+  it('supports walkable Dropship lobby state and blocks walking through walls or laptop obstacle', async () => {
+    const {
+      DROPSHIP_MAP,
+      MAPS,
+      MAP_OPTIONS,
+      nearCustomizeLaptop,
+    } = await import('./map');
+    const { createLobbyGameState, moveLobbyPlayer } = await import('./rules');
+
+    expect(MAP_OPTIONS.map((opt) => opt.id)).toEqual(['skeld', 'mira', 'polus', 'airship']);
+    expect(Object.keys(MAPS)).toEqual(['skeld', 'mira', 'polus', 'airship']);
+
+    for (const spawn of DROPSHIP_MAP.cafeteriaSpawns) {
+      expect(isWalkable(DROPSHIP_MAP, spawn.x * DROPSHIP_MAP.tileSize, spawn.y * DROPSHIP_MAP.tileSize)).toBe(true);
+    }
+
+    const lobbyState = createLobbyGameState(
+      'a',
+      roster,
+      { ...DEFAULT_SETTINGS, mapId: 'mira' },
+      () => 0.1,
+    );
+    expect(lobbyState.phase).toBe('lobby');
+    expect(lobbyState.mapId).toBe('mira');
+    expect(lobbyState.tasksTotal).toBe(0);
+
+    const p = lobbyState.players.a!;
+    const startX = p.position.x;
+    const startY = p.position.y;
+    expect(moveLobbyPlayer(lobbyState, 'a', { x: startX + 8, y: startY }, 100, 1_000)).toBe(true);
+    expect(moveLobbyPlayer(lobbyState, 'a', { x: 0, y: 0 }, 100, 1_100)).toBe(false);
+
+    const laptop = DROPSHIP_MAP.customizeLaptop!;
+    expect(
+      nearCustomizeLaptop({
+        x: laptop.x * DROPSHIP_MAP.tileSize,
+        y: (laptop.y + 1.1) * DROPSHIP_MAP.tileSize,
+      }),
+    ).toBe(true);
+  });
+
+  it('ensures Skeld, MIRA HQ, Polus, and The Airship have valid spawns, stations, and connected reachable rooms', async () => {
+    const { MAPS } = await import('./map');
+
+    for (const [mapId, map] of Object.entries(MAPS)) {
+      const tile = map.tileSize;
+      expect(map.rooms.length, `${mapId} rooms`).toBeGreaterThanOrEqual(10);
+      expect(map.tasks.length, `${mapId} tasks`).toBeGreaterThanOrEqual(8);
+      expect(map.vents.length, `${mapId} vents`).toBeGreaterThanOrEqual(6);
+      expect(map.cafeteriaSpawns.length, `${mapId} spawns`).toBeGreaterThanOrEqual(4);
+
+      for (const spawn of map.cafeteriaSpawns) {
+        expect(isWalkable(map, spawn.x * tile, spawn.y * tile), `${mapId} spawn`).toBe(true);
+      }
+
+      const w = map.width;
+      const h = map.height;
+      const startTx = Math.floor(map.cafeteriaSpawns[0]!.x);
+      const startTy = Math.floor(map.cafeteriaSpawns[0]!.y);
+      const visited = new Uint8Array(w * h);
+      const queue: number[] = [startTy * w + startTx];
+      visited[startTy * w + startTx] = 1;
+
+      for (let head = 0; head < queue.length; head += 1) {
+        const idx = queue[head]!;
+        const cx = idx % w;
+        const cy = Math.floor(idx / w);
+        for (const [dx, dy] of [
+          [1, 0],
+          [-1, 0],
+          [0, 1],
+          [0, -1],
+        ] as const) {
+          const nx = cx + dx;
+          const ny = cy + dy;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          const nIdx = ny * w + nx;
+          if (visited[nIdx]) continue;
+          if (!isWalkable(map, (nx + 0.5) * tile, (ny + 0.5) * tile)) continue;
+          visited[nIdx] = 1;
+          queue.push(nIdx);
+        }
+      }
+
+      const canReachNear = (ptX: number, ptY: number) => {
+        const baseTx = Math.floor(ptX);
+        const baseTy = Math.floor(ptY);
+        for (let oy = -2; oy <= 2; oy += 1) {
+          for (let ox = -2; ox <= 2; ox += 1) {
+            const tx = baseTx + ox;
+            const ty = baseTy + oy;
+            if (tx >= 0 && ty >= 0 && tx < w && ty < h && visited[ty * w + tx] === 1) return true;
+          }
+        }
+        return false;
+      };
+
+      for (const room of map.rooms) {
+        expect(
+          visited.some((_, idx) => {
+            if (visited[idx] !== 1) return false;
+            const tx = idx % w;
+            const ty = Math.floor(idx / w);
+            return tx >= room.x && tx < room.x + room.w && ty >= room.y && ty < room.y + room.h;
+          }),
+          `${mapId} room ${room.id} reachable`,
+        ).toBe(true);
+      }
+
+      for (const task of map.tasks) {
+        expect(canReachNear(task.x, task.y), `${mapId} task ${task.id}`).toBe(true);
+      }
+      for (const vent of map.vents) {
+        expect(canReachNear(vent.x, vent.y), `${mapId} vent ${vent.id}`).toBe(true);
+        expect(vent.links.length, `${mapId} vent ${vent.id} links`).toBeGreaterThan(0);
+      }
+      expect(canReachNear(map.emergencyButton.x, map.emergencyButton.y), `${mapId} emergency`).toBe(true);
+      expect(canReachNear(map.powerSwitch.x, map.powerSwitch.y), `${mapId} power`).toBe(true);
+      if (map.securityTerminal) {
+        expect(canReachNear(map.securityTerminal.x, map.securityTerminal.y), `${mapId} security`).toBe(true);
+      }
+      if (map.adminTable) {
+        expect(canReachNear(map.adminTable.x, map.adminTable.y), `${mapId} admin`).toBe(true);
+      }
+
+      const state = createGameState('a', roster, { ...DEFAULT_SETTINGS, mapId: mapId as 'skeld' | 'mira' | 'polus' | 'airship' }, () => 0.1);
+      expect(state.mapId).toBe(mapId);
+    }
+  });
+});
+

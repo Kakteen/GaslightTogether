@@ -768,16 +768,23 @@
     aria-labelledby="task-title"
     tabindex="-1"
     onclick={(event) => event.stopPropagation()}
-    onkeydown={(event) => event.stopPropagation()}
+    onkeydown={(event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      event.stopPropagation();
+    }}
   >
     <header class="task-header">
       <div>
         <span class="task-eyebrow">
-          {task.type === 'lights-sabotage' ? 'EMERGENCY SABOTAGE FIX · ELECTRICAL' : `STATION CONSOLE · ${task.room.toUpperCase()}`}
+          {task.type === 'lights-sabotage' ? 'Emergency Sabotage Fix · Electrical' : `Station Console · ${task.room}`}
         </span>
         <h2 id="task-title">{task.name}</h2>
       </div>
-      <button class="task-close-icon" aria-label="Close task" onclick={onClose}>×</button>
+      <button type="button" class="task-close-icon" aria-label="Close task" onclick={onClose}>×</button>
     </header>
 
     {#if task.type === 'lights-sabotage'}
@@ -1566,7 +1573,7 @@
       <p class="task-hint warning">{errorMsg}</p>
     {/if}
 
-    <button class="close-task" onclick={onClose}>CANCEL</button>
+    <button type="button" class="close-task" onclick={onClose}>Cancel</button>
   </div>
 </div>
 
@@ -1602,15 +1609,16 @@
   }
   .task-eyebrow {
     display: block;
-    font-family: var(--mono);
-    font-size: 10px;
-    letter-spacing: 0.08em;
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: capitalize;
     color: var(--acid);
   }
   .task-card h2 {
     margin: 4px 0 6px;
     font-family: var(--display);
-    font-size: 22px;
+    font-size: 21px;
+    font-weight: 800;
     color: var(--text-strong);
   }
   .task-close-icon {
@@ -2267,14 +2275,13 @@
   .close-task {
     width: 100%;
     min-height: 42px;
-    padding: 10px 14px;
+    padding: 0 14px;
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: 9px;
     background: var(--surface-alt);
     color: var(--text-strong);
-    font-family: var(--mono);
-    font-size: 11px;
-    letter-spacing: 0.06em;
+    font-size: 13px;
+    font-weight: 600;
     white-space: nowrap;
   }
   .primary-task-btn {
@@ -2287,5 +2294,9 @@
     margin-top: 10px;
     background: transparent;
     color: var(--muted);
+  }
+  .close-task:hover {
+    color: var(--text-strong);
+    border-color: var(--text-strong);
   }
 </style>

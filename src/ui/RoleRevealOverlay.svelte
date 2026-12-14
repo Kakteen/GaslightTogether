@@ -27,6 +27,7 @@
   let doneTimer: number | undefined;
 
   const isImpostor = $derived(role === 'impostor');
+  const selfPlayer = $derived(players.find((p) => p.id === selfId));
   const spotlightRoster = $derived(
     isImpostor
       ? players.filter((p) => p.id === selfId || allies.includes(p.id))
@@ -63,15 +64,56 @@
   {#if stage === 'shh'}
     <div class="shh-card">
       <div class="shh-suit">
-        <CrewAvatar color="#38bdf8" alive={true} size={74} />
-        <div class="shh-finger" aria-hidden="true">🤫</div>
+        <CrewAvatar
+          color={selfPlayer?.color ?? '#38bdf8'}
+          cosmetics={selfPlayer?.cosmetics}
+          alive={true}
+          size={76}
+        />
+        <svg
+          class="shh-hand"
+          viewBox="0 0 36 42"
+          width="32"
+          height="38"
+          aria-hidden="true"
+        >
+          <rect
+            x="13"
+            y="4"
+            width="9"
+            height="24"
+            rx="4.5"
+            fill="#e2f2fc"
+            stroke="#0b1014"
+            stroke-width="2.5"
+          />
+          <rect
+            x="6"
+            y="18"
+            width="23"
+            height="17"
+            rx="7"
+            fill="#bae6fd"
+            stroke="#0b1014"
+            stroke-width="2.5"
+          />
+          <line
+            x1="12"
+            y1="23"
+            x2="23"
+            y2="23"
+            stroke="#0b1014"
+            stroke-width="2"
+            stroke-linecap="round"
+          />
+        </svg>
       </div>
-      <div class="shh-text">SHHHHH!</div>
+      <div class="shh-text">Shhhhh!</div>
     </div>
   {:else}
     <div class="reveal-stage">
       <h1 class="role-headline" class:impostor={isImpostor}>
-        {isImpostor ? 'IMPOSTOR' : 'CREWMATE'}
+        {isImpostor ? 'Impostor' : 'Crewmate'}
       </h1>
       <p class="role-subline">
         {#if isImpostor}
@@ -93,6 +135,7 @@
             <div class="slot-glow" class:impostor={isImpostor}></div>
             <CrewAvatar
               color={member.color}
+              cosmetics={member.cosmetics}
               alive={true}
               size={member.id === selfId ? 62 : 52}
               ally={isImpostor}
@@ -104,8 +147,8 @@
         {/each}
       </div>
 
-      <button class="skip-reveal-btn" onclick={onDone}>
-        BEGIN MISSION · CONTINUE
+      <button type="button" class="skip-reveal-btn" onclick={onDone}>
+        Begin Mission
       </button>
     </div>
   {/if}
@@ -173,18 +216,17 @@
     display: grid;
     place-items: center;
   }
-  .shh-finger {
+  .shh-hand {
     position: absolute;
-    right: -18px;
-    bottom: 6px;
-    font-size: 32px;
+    right: -12px;
+    bottom: 2px;
     filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.65));
   }
   .shh-text {
     font-family: var(--display);
-    font-size: clamp(2.1rem, 5vw, 3.3rem);
+    font-size: clamp(2.1rem, 5vw, 3.2rem);
     font-weight: 800;
-    letter-spacing: 0.14em;
+    letter-spacing: 0.04em;
     color: #f8fafc;
     text-shadow: 0 6px 26px rgba(56, 189, 248, 0.45);
   }
@@ -201,9 +243,9 @@
   .role-headline {
     margin: 0;
     font-family: var(--display);
-    font-size: clamp(2.5rem, 6.5vw, 4.2rem);
-    font-weight: 900;
-    letter-spacing: 0.08em;
+    font-size: clamp(2.6rem, 6.5vw, 4.3rem);
+    font-weight: 800;
+    letter-spacing: -0.02em;
     color: #38bdf8;
     text-shadow:
       0 0 28px rgba(56, 189, 248, 0.55),
@@ -252,26 +294,22 @@
     background: rgba(239, 68, 68, 0.45);
   }
   .slot-name {
-    font-family: var(--mono);
-    font-size: 11px;
-    font-weight: 700;
+    font-size: 12.5px;
+    font-weight: 600;
     color: #e2e8f0;
-    letter-spacing: 0.04em;
   }
   .slot-name.impostor {
     color: #fca5a5;
   }
   .skip-reveal-btn {
-    min-height: 40px;
-    padding: 9px 18px;
+    min-height: 42px;
+    padding: 0 22px;
     border: 1px solid rgba(255, 255, 255, 0.24);
     border-radius: 10px;
-    background: rgba(15, 23, 42, 0.72);
+    background: rgba(15, 23, 42, 0.78);
     color: #f8fafc;
-    font-family: var(--mono);
-    font-size: 11px;
+    font-size: 13.5px;
     font-weight: 700;
-    letter-spacing: 0.08em;
   }
   .skip-reveal-btn:hover {
     border-color: #38bdf8;

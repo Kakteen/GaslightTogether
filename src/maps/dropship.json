@@ -1,0 +1,115 @@
+{
+  "id": "dropship",
+  "name": "Dropship",
+  "environment": "space",
+  "tileSize": 32,
+  "width": 24,
+  "height": 18,
+  "emergencyButton": {
+    "room": "dropship",
+    "x": 12,
+    "y": 9
+  },
+  "powerSwitch": {
+    "room": "dropship",
+    "x": 12,
+    "y": 9
+  },
+  "customizeLaptop": {
+    "room": "dropship",
+    "x": 6.0,
+    "y": 6.45
+  },
+  "cafeteriaSpawns": [
+    { "x": 9.2, "y": 7.6 },
+    { "x": 11.2, "y": 7.2 },
+    { "x": 13.2, "y": 7.2 },
+    { "x": 14.8, "y": 7.9 },
+    { "x": 14.8, "y": 10.1 },
+    { "x": 13.2, "y": 10.8 },
+    { "x": 11.2, "y": 10.8 },
+    { "x": 9.2, "y": 10.1 },
+    { "x": 10.2, "y": 9.0 },
+    { "x": 13.8, "y": 9.0 }
+  ],
+  "hullPolygon": [
+    { "x": 2.4, "y": 4.2 },
+    { "x": 4.5, "y": 2.4 },
+    { "x": 18.8, "y": 2.4 },
+    { "x": 21.8, "y": 5.4 },
+    { "x": 22.6, "y": 9.0 },
+    { "x": 21.8, "y": 12.6 },
+    { "x": 18.8, "y": 15.6 },
+    { "x": 4.5, "y": 15.6 },
+    { "x": 2.4, "y": 13.8 }
+  ],
+  "thrusters": [
+    { "x": 2.4, "y": 6.5, "h": 3.0 },
+    { "x": 2.4, "y": 11.5, "h": 3.0 }
+  ],
+  "rooms": [
+    {
+      "id": "dropship",
+      "name": "Dropship",
+      "x": 4,
+      "y": 4,
+      "w": 15,
+      "h": 10,
+      "accent": "#38bdf8",
+      "floorStyle": "metal"
+    }
+  ],
+  "walkable": [
+    { "x": 4, "y": 4, "w": 15, "h": 10 },
+    { "x": 19, "y": 6, "w": 2, "h": 6 }
+  ],
+  "walls": [],
+  "obstacles": [
+    {
+      "id": "obs-drop-laptop",
+      "room": "dropship",
+      "kind": "desk",
+      "shape": "rect",
+      "x": 4.7,
+      "y": 4.6,
+      "w": 2.5,
+      "h": 1.25,
+      "blocksVision": false
+    },
+    {
+      "id": "obs-drop-crate-sw",
+      "room": "dropship",
+      "kind": "crate",
+      "shape": "rect",
+      "x": 4.9,
+      "y": 11.4,
+      "w": 2.0,
+      "h": 1.8,
+      "blocksVision": false
+    },
+    {
+      "id": "obs-drop-crate-ne",
+      "room": "dropship",
+      "kind": "crate",
+      "shape": "rect",
+      "x": 16.5,
+      "y": 4.8,
+      "w": 1.9,
+      "h": 1.7,
+      "blocksVision": false
+    },
+    {
+      "id": "obs-drop-crate-se",
+      "room": "dropship",
+      "kind": "crate",
+      "shape": "rect",
+      "x": 16.5,
+      "y": 11.5,
+      "w": 1.9,
+      "h": 1.7,
+      "blocksVision": false
+    }
+  ],
+  "tasks": [],
+  "vents": []
+}

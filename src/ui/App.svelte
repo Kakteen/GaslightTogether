@@ -32,6 +32,8 @@
   import SecurityCamsModal from './SecurityCamsModal.svelte';
   import AdminMapModal from './AdminMapModal.svelte';
   import SettingsModal, { type SettingsTab } from './SettingsModal.svelte';
+  import CustomizeModal, { type CustomizeTab } from './CustomizeModal.svelte';
+  import CosmicubesModal from './CosmicubesModal.svelte';
   import PingIndicator from './PingIndicator.svelte';
   import TouchJoystick from './TouchJoystick.svelte';
   import {
@@ -41,15 +43,34 @@
     nearSecurityTerminal,
   } from '../game/rules';
   import {
+    getMapById,
     lineVisible,
+    nearCustomizeLaptop,
     roomNameById,
-    STATION_MAP,
     type TaskPoint,
     type VentPoint,
   } from '../game/map';
+  import { normalizeCosmeticLoadout } from '../game/cosmetics';
+  import {
+    activateCube,
+    applyMatchRewards,
+    calculateMatchRewards,
+    type MatchRewardSummary,
+    type ProgressionState,
+    unlockCube,
+    unlockCubeNode,
+  } from '../game/cosmicubes';
   import { DEFAULT_SETTINGS, PLAYER_COLORS } from '../game/defaults';
   import { createDemoBots, DemoBotController } from '../game/demoBots';
-  import type { ChatChannel, GameSettings, GameState, KillEvent, Role } from '../game/types';
+  import type {
+    ChatChannel,
+    CosmeticLoadout,
+    CosmeticSlot,
+    GameSettings,
+    GameState,
+    KillEvent,
+    Role,
+  } from '../game/types';
   import { attachDiscovery, type PublicListing } from '../net/discovery';
   import { getSoundVolume, playUiTone, setSoundMuted, setSoundVolume } from './sound';
   import {
@@ -60,10 +81,14 @@
     type AppPreferences,
   } from './themes';
   import {
+    loadProgression,
     loadSavedColor,
+    loadSavedCosmetics,
     loadSavedName,
     savePlayerColor,
+    savePlayerCosmetics,
     savePlayerName,
+    saveProgression,
   } from './profile';
 
   interface ChatLine {
@@ -79,6 +104,8 @@
   let codeInput = $state(extractInviteCode(location));
   let code = $state('');
   let color = $state(loadSavedColor());
+  let cosmetics = $state<CosmeticLoadout>(loadSavedCosmetics());
+  let progression = $state<ProgressionState>(loadProgression());
   let connection = $state<LobbyConnection | null>(null);
   let players = $state<LobbyPlayer[]>([]);
   let status = $state('Ready to connect');
@@ -86,6 +113,7 @@
   let me = $state('');
   let chat = $state<ChatLine[]>([]);
   let chatDraft = $state('');
+  let lobbyChatOpen = $state(false);
   let gameSnapshot = $state<Extract<ServerMessage, { type: 'snapshot' }> | null>(null);
   let ownRole = $state<'crew' | 'impostor' | null>(null);
   let allies = $state<string[]>([]);
@@ -97,6 +125,10 @@
   let activeMonitor = $state<'cams' | 'admin' | null>(null);
   let settingsOpen = $state(false);
   let settingsTab = $state<SettingsTab>('themes');
+  let customizeOpen = $state(false);
+  let customizeTab = $state<CustomizeTab>('color');
+  let cosmicubesOpen = $state(false);
+  let cosmicubesFocusId = $state<string | null>(null);
   let tasksExpanded = $state(true);
   let isFullscreen = $state(false);
   let localCompleted = $state<string[]>([]);
@@ -128,9 +160,18 @@
   let roleRevealPreview = $state<'crew' | 'impostor' | null>(null);
   let activeKillCutscene = $state<{ event: KillEvent; perspective: 'killer' | 'victim' } | null>(null);
   let lastSeenKillId = $state('');
+  let matchRewardBanner = $state<MatchRewardSummary | null>(null);
+  let rewardedMatchId = $state('');
   let demoFxMenuOpen = $state(false);
   let demoEndPreview = $state<{ winner: 'crew' | 'impostor'; ownRole: 'crew' | 'impostor' } | null>(null);
   let demoMeetingPreview = $state<Extract<ServerMessage, { type: 'snapshot' }>['meeting'] | null>(null);
+
+  const activeMapId = $derived(
+    gameSnapshot?.phase && gameSnapshot.phase !== 'lobby'
+      ? (gameSnapshot.mapId ?? gameSettings.mapId)
+      : gameSettings.mapId,
+  );
+  const activeMap = $derived(getMapById(activeMapId));
 
   const autoRoleReveal = $derived(
     Boolean(
@@ -142,18 +183,23 @@
   );
   const activeRoleReveal = $derived(roleRevealPreview ?? (autoRoleReveal ? ownRole : null));
 
-  const LIGHTS_SABOTAGE_TASK: TaskPoint = {
+  const LIGHTS_SABOTAGE_TASK: TaskPoint = $derived({
     id: 'electrical-lights-sabotage',
-    name: 'Fix Electrical Lights',
-    room: 'electrical',
+    name: 'Fix Lights',
+    room: activeMap.powerSwitch.room,
     type: 'lights-sabotage',
-    x: STATION_MAP.powerSwitch.x,
-    y: STATION_MAP.powerSwitch.y,
-  };
+    x: activeMap.powerSwitch.x,
+    y: activeMap.powerSwitch.y,
+  });
 
   const peerLastSeen = new SvelteMap<string, number>();
   const peerJoinedAt = new SvelteMap<string, number>();
   const peerRtts = new SvelteMap<string, number>();
+
+  function matchInProgress(): boolean {
+    const state = simulation?.getState();
+    return Boolean(state && state.phase !== 'lobby');
+  }
 
   function openSettings(tab: SettingsTab = 'themes') {
     settingsTab = tab;
@@ -162,6 +208,72 @@
       liveDiagnostics = connection.getDiagnostics();
     }
     if (gameSnapshot) move(0, 0);
+  }
+
+  function openCustomize(tab: CustomizeTab = 'color') {
+    customizeTab = tab;
+    customizeOpen = true;
+    if (gameSnapshot) move(0, 0);
+  }
+
+  function openCosmicubes(cubeId?: string | null) {
+    cosmicubesFocusId = cubeId ?? progression.activeCubeId;
+    cosmicubesOpen = true;
+    if (gameSnapshot) move(0, 0);
+  }
+
+  function applyCosmeticChange(slot: CosmeticSlot, itemId: string) {
+    const next = savePlayerCosmetics({ ...cosmetics, [slot]: itemId });
+    cosmetics = next;
+    if (me) {
+      players = players.map((player) =>
+        player.id === me ? { ...player, cosmetics: next } : player,
+      );
+    }
+    if (isHost) {
+      if (simulation?.getState()?.phase === 'lobby') {
+        simulation.syncLobbyRoster(players);
+      }
+      sync();
+    } else if (connection) {
+      connection.send(
+        {
+          type: 'cosmetic',
+          cosmetics: next as unknown as import('trystero').JsonValue,
+        } as unknown as PeerData,
+        hostPeerId || undefined,
+      );
+    }
+  }
+
+  function handleUnlockCube(cubeId: string) {
+    const next = unlockCube(progression, cubeId);
+    if (next) progression = saveProgression(next);
+  }
+
+  function handleActivateCube(cubeId: string) {
+    progression = saveProgression(activateCube(progression, cubeId));
+  }
+
+  function handleUnlockNode(
+    cubeId: string,
+    nodeId: string,
+    slot: CosmeticSlot,
+    itemId: string,
+  ) {
+    const next = unlockCubeNode(progression, cubeId, nodeId);
+    if (!next) return;
+    progression = saveProgression(next);
+    applyCosmeticChange(slot, itemId);
+  }
+
+  function handleUpdateGameSettings(nextSettings: GameSettings, nextPrivate?: boolean) {
+    gameSettings = nextSettings;
+    if (typeof nextPrivate === 'boolean') privateRoom = nextPrivate;
+    if (isHost && simulation?.getState()?.phase === 'lobby') {
+      simulation.syncLobbyRoster(players);
+    }
+    sync();
   }
 
   function recordPongRtt(sender: string, sentAtRaw: unknown) {
@@ -240,6 +352,8 @@
       if (
         event.key === 'Tab' &&
         !settingsOpen &&
+        !customizeOpen &&
+        !cosmicubesOpen &&
         !taskOpen &&
         gameSnapshot &&
         gameSnapshot.phase === 'playing'
@@ -251,15 +365,35 @@
       } else if (
         lower === 'e' &&
         !settingsOpen &&
+        !customizeOpen &&
+        !cosmicubesOpen &&
         !minimapOpen &&
-        gameSnapshot &&
-        gameSnapshot.phase === 'playing'
+        gameSnapshot
+      ) {
+        if (gameSnapshot.phase === 'playing') {
+          event.preventDefault();
+          handlePrimaryUse();
+        } else if (gameSnapshot.phase === 'lobby') {
+          const self = myPlayer();
+          if (self && nearCustomizeLaptop({ x: self.x, y: self.y })) {
+            event.preventDefault();
+            openCustomize('color');
+          }
+        }
+      } else if (
+        lower === 'c' &&
+        !settingsOpen &&
+        !customizeOpen &&
+        !cosmicubesOpen &&
+        gameSnapshot?.phase === 'lobby'
       ) {
         event.preventDefault();
-        handlePrimaryUse();
+        lobbyChatOpen = !lobbyChatOpen;
       } else if (
         lower === 'v' &&
         !settingsOpen &&
+        !customizeOpen &&
+        !cosmicubesOpen &&
         !taskOpen &&
         !activeMonitor &&
         gameSnapshot &&
@@ -271,10 +405,21 @@
       } else if (lower === 'f') {
         void toggleFullscreen();
       } else if (event.key === 'Escape') {
-        if (settingsOpen || minimapOpen || taskOpen || activeMonitor) {
+        if (
+          settingsOpen ||
+          customizeOpen ||
+          cosmicubesOpen ||
+          minimapOpen ||
+          taskOpen ||
+          activeMonitor ||
+          lobbyChatOpen
+        ) {
           settingsOpen = false;
+          customizeOpen = false;
+          cosmicubesOpen = false;
           minimapOpen = false;
           taskOpen = null;
+          lobbyChatOpen = false;
           if (activeMonitor) closeMonitor();
         } else if (isFullscreen && !document.fullscreenElement) {
           isFullscreen = false;
@@ -440,8 +585,17 @@
     if (message.type === 'ping') {
       connection?.send({ type: 'pong', sentAt: Number(message.sentAt) }, sender);
       if (!isHost && !gameSnapshot && !players.some((player) => player.id === me)) {
-        connection?.send({ type: 'hello', version: CLIENT_VERSION, name, color }, sender);
-      } else if (isHost && !simulation?.getState() && !players.some((player) => player.id === sender)) {
+        connection?.send(
+          {
+            type: 'hello',
+            version: CLIENT_VERSION,
+            name,
+            color,
+            cosmetics: cosmetics as unknown as import('trystero').JsonValue,
+          } as unknown as PeerData,
+          sender,
+        );
+      } else if (isHost && !matchInProgress() && !players.some((player) => player.id === sender)) {
         connection?.send(
           {
             type: 'lobby',
@@ -460,7 +614,16 @@
       lastPong = Date.now();
       recordPongRtt(sender, message.sentAt);
       if (!isHost && !gameSnapshot && !players.some((player) => player.id === me)) {
-        connection?.send({ type: 'hello', version: CLIENT_VERSION, name, color }, sender || undefined);
+        connection?.send(
+          {
+            type: 'hello',
+            version: CLIENT_VERSION,
+            name,
+            color,
+            cosmetics: cosmetics as unknown as import('trystero').JsonValue,
+          } as unknown as PeerData,
+          sender || undefined,
+        );
       }
       return;
     }
@@ -477,6 +640,16 @@
       simulation?.receive(sender, message);
       if (message.type === 'chat') return;
     }
+    if (isHost && message.type === 'cosmetic') {
+      const nextLoadout = normalizeCosmeticLoadout(
+        (message as unknown as { cosmetics?: Partial<CosmeticLoadout> }).cosmetics,
+      );
+      players = players.map((player) =>
+        player.id === sender ? { ...player, cosmetics: nextLoadout } : player,
+      );
+      sync();
+      return;
+    }
     if (isHost && message.type === 'ready') sync();
     if (isHost && message.type === 'color') {
       assignPlayerColor(sender, String(message.color));
@@ -484,7 +657,7 @@
     }
     if (message.type === 'hello') {
       if (!isHost) return;
-      if (simulation?.getState()) {
+      if (matchInProgress()) {
         connection?.send(
           { type: 'error', reason: 'started', detail: 'The mission has already launched.' },
           sender,
@@ -513,18 +686,21 @@
           ? requested
           : (PLAYER_COLORS.find((swatch) => !players.some((player) => player.color === swatch)) ??
             PLAYER_COLORS[players.length % PLAYER_COLORS.length]!);
+        const rawCosmetics = (message as unknown as { cosmetics?: Partial<CosmeticLoadout> }).cosmetics;
         players = [
           ...players,
           {
             id: sender,
             name: String(message.name).trim().slice(0, 18) || 'Pilot',
             color: chosenColor,
+            cosmetics: normalizeCosmeticLoadout(rawCosmetics),
             ready: false,
             host: false,
           },
         ];
+        simulation?.syncLobbyRoster(players);
       }
-      if (!gameSnapshot && players.length > 1) {
+      if ((!gameSnapshot || gameSnapshot.phase === 'lobby') && players.length > 1) {
         status = formatConnectedStatus(code, players.length);
       }
       sync();
@@ -543,14 +719,26 @@
       const mine = players.find((player) => player.id === me);
       if (mine) {
         color = mine.color;
-        if (!gameSnapshot && isConnectionStatus(status)) {
+        if ((!gameSnapshot || gameSnapshot.phase === 'lobby') && isConnectionStatus(status)) {
           status = formatConnectedStatus(code, players.length);
         }
-      } else if (!simulation && !gameSnapshot) {
-        connection?.send({ type: 'hello', version: CLIENT_VERSION, name, color }, hostPeerId);
+      } else if (!simulation && (!gameSnapshot || gameSnapshot.phase === 'lobby')) {
+        connection?.send(
+          {
+            type: 'hello',
+            version: CLIENT_VERSION,
+            name,
+            color,
+            cosmetics: cosmetics as unknown as import('trystero').JsonValue,
+          } as unknown as PeerData,
+          hostPeerId,
+        );
       }
       if (message.settings && typeof message.settings === 'object') {
         gameSettings = message.settings as unknown as GameSettings;
+      }
+      if (typeof message.private === 'boolean') {
+        privateRoom = message.private;
       }
       if (gameSnapshot?.phase === 'ended') {
         clearMatchUi();
@@ -593,6 +781,9 @@
       assignedTasks = Array.isArray(message.tasks) ? (message.tasks as string[]) : [];
     } else if (message.type === 'snapshot') {
       const next = message as unknown as Extract<ServerMessage, { type: 'snapshot' }>;
+      if (next.phase === 'lobby' && gameSnapshot && gameSnapshot.phase !== 'lobby') {
+        clearMatchUi();
+      }
       gameSnapshot = next;
       localCompleted = next.ownCompletedTasks;
       if (next.killEvent && next.killEvent.id !== lastSeenKillId) {
@@ -613,6 +804,18 @@
       }
       if (!next.meeting || next.meeting.phase === 'discussion') {
         myVoteChoice = null;
+      }
+      if (next.phase === 'ended' && next.matchId && rewardedMatchId !== next.matchId) {
+        rewardedMatchId = next.matchId;
+        const didWin = ownRole ? ownRole === next.winner : next.winner === 'crew';
+        const reward = calculateMatchRewards({
+          didWin,
+          tasksCompleted: next.ownCompletedTasks.length,
+          ownRole,
+          activeCubeId: progression.activeCubeId,
+        });
+        matchRewardBanner = reward;
+        progression = saveProgression(applyMatchRewards(progression, reward));
       }
     } else if (message.type === 'host-transfer' && !isHost) {
       if (String(message.newHostId) !== me) return;
@@ -666,6 +869,7 @@
     roleRevealPreview = null;
     activeKillCutscene = null;
     lastSeenKillId = '';
+    matchRewardBanner = null;
     demoFxMenuOpen = false;
     demoEndPreview = null;
     demoMeetingPreview = null;
@@ -678,7 +882,7 @@
   }
 
   function assignPlayerColor(playerId: string, swatch: string) {
-    if (!isHost || simulation?.getState()) return;
+    if (!isHost || matchInProgress()) return;
     if (!PLAYER_COLORS.includes(swatch)) return;
     const takenByOther = players.some((player) => player.id !== playerId && player.color === swatch);
     if (takenByOther) return;
@@ -686,6 +890,9 @@
       player.id === playerId ? { ...player, color: swatch } : player,
     );
     if (playerId === me) color = savePlayerColor(swatch);
+    if (simulation?.getState()?.phase === 'lobby') {
+      simulation.syncLobbyRoster(players);
+    }
     sync();
   }
 
@@ -736,6 +943,7 @@
     me = 'demo-human';
     hostPeerId = 'demo-human';
     chat = [];
+    lobbyChatOpen = false;
     kickedPeers = [];
     peerLastSeen.clear();
     peerJoinedAt.clear();
@@ -745,18 +953,27 @@
     liveDiagnostics = null;
     clearMatchUi();
     players = [
-      { id: 'demo-human', name, color, ready: true, host: true },
+      { id: 'demo-human', name, color, cosmetics, ready: true, host: true },
       ...createDemoBots(color, 4),
     ];
     simulation = createHostSimulation('demo-human');
+    simulation.enterLobby();
+    demoBots = new DemoBotController(simulation, 'demo-human');
+    demoBots.start();
     directory?.announce(null);
     location.hash = '';
-    status = 'Solo Demo ready — customize suit or launch match';
+    status = 'Dropship ready — walk to laptop or press START';
   }
 
   function startGame() {
     if ((!connection && !demoMode) || !isHost) return;
     simulation ??= createHostSimulation(me);
+    demoBots?.stop();
+    demoBots = null;
+    matchRewardBanner = null;
+    lobbyChatOpen = false;
+    customizeOpen = false;
+    cosmicubesOpen = false;
     let forcedRoles: Record<string, Role> | undefined;
     if (demoMode && demoRoleChoice !== 'random') {
       const botIds = players.filter((p) => p.id !== me).map((p) => p.id);
@@ -777,7 +994,7 @@
         demoBots = new DemoBotController(simulation, me);
         demoBots.start();
       }
-      status = demoMode ? 'Solo Demo launched' : 'Mission launched';
+      status = demoMode ? 'Solo Practice launched' : 'Mission launched';
       announceRoom();
     } else {
       status = 'At least four crew are needed to launch.';
@@ -797,6 +1014,11 @@
       ...player,
       ready: player.host || demoMode ? true : false,
     }));
+    simulation.enterLobby();
+    if (demoMode) {
+      demoBots = new DemoBotController(simulation, me);
+      demoBots.start();
+    }
     sync();
   }
 
@@ -808,9 +1030,23 @@
     else connection?.send(command, hostPeerId || undefined);
   }
 
+  function triggerTouchHaptic(ms = 12) {
+    if (
+      prefs.touch.haptics &&
+      prefs.touch.mode !== 'off' &&
+      typeof navigator !== 'undefined' &&
+      typeof navigator.vibrate === 'function'
+    ) {
+      navigator.vibrate(ms);
+    }
+  }
+
   function sendAction(action: string, extra: Record<string, unknown> = {}) {
     if (!connection && !demoMode) return;
     playUiTone(action === 'kill' || action === 'sabotage' ? 180 : 560);
+    if (action === 'kill' || action === 'report' || action === 'emergency' || action === 'enter-vent' || action === 'exit-vent' || action === 'sabotage') {
+      triggerTouchHaptic(action === 'kill' ? 24 : 12);
+    }
     if (isHost && action === 'kick' && typeof extra.target === 'string') {
       const target = extra.target;
       kickedPeers = [...kickedPeers, target];
@@ -851,7 +1087,7 @@
 
   function distanceTo(x: number, y: number) {
     const position = myPlayer();
-    const tile = STATION_MAP.tileSize;
+    const tile = activeMap.tileSize;
     return position ? Math.hypot(position.x - x * tile, position.y - y * tile) : Infinity;
   }
 
@@ -859,14 +1095,14 @@
     const self = myPlayer();
     if (!self) return null;
     const selfPos = { x: self.x, y: self.y };
-    const tile = STATION_MAP.tileSize;
+    const tile = activeMap.tileSize;
     return (
-      STATION_MAP.tasks.find(
+      activeMap.tasks.find(
         (task) =>
           assignedTasks.includes(task.id) &&
           !localCompleted.includes(task.id) &&
           distanceTo(task.x, task.y) <= 68 &&
-          lineVisible(STATION_MAP, selfPos, { x: task.x * tile, y: task.y * tile }),
+          lineVisible(activeMap, selfPos, { x: task.x * tile, y: task.y * tile }),
       ) ?? null
     );
   }
@@ -898,7 +1134,7 @@
     const self = myPlayer();
     if (!self || !self.alive) return null;
     return (
-      STATION_MAP.vents
+      activeMap.vents
         .filter((vent) => distanceTo(vent.x, vent.y) <= 48)
         .sort((a, b) => distanceTo(a.x, a.y) - distanceTo(b.x, b.y))[0] ?? null
     );
@@ -907,12 +1143,12 @@
   function activeVent(): VentPoint | null {
     const id = gameSnapshot?.ventId;
     if (!id) return null;
-    return STATION_MAP.vents.find((candidate) => candidate.id === id) ?? null;
+    return activeMap.vents.find((candidate) => candidate.id === id) ?? null;
   }
 
   function linkedVentsFor(vent: VentPoint): VentPoint[] {
     return vent.links
-      .map((id) => STATION_MAP.vents.find((candidate) => candidate.id === id))
+      .map((id) => activeMap.vents.find((candidate) => candidate.id === id))
       .filter((candidate): candidate is VentPoint => Boolean(candidate));
   }
 
@@ -924,24 +1160,26 @@
 
   function atEmergencyTable(): boolean {
     const self = myPlayer();
-    return Boolean(self && self.alive && nearEmergencyButton({ x: self.x, y: self.y }));
+    return Boolean(self && self.alive && nearEmergencyButton({ x: self.x, y: self.y }, activeMap));
   }
 
   function atPowerPanel(): boolean {
     const self = myPlayer();
-    return Boolean(self && self.alive && nearPowerSwitch({ x: self.x, y: self.y }));
+    return Boolean(self && self.alive && nearPowerSwitch({ x: self.x, y: self.y }, activeMap));
   }
 
   function atSecurityCams(): boolean {
     const self = myPlayer();
     return Boolean(
-      self && !gameSnapshot?.ventId && nearSecurityTerminal({ x: self.x, y: self.y }),
+      self && !gameSnapshot?.ventId && nearSecurityTerminal({ x: self.x, y: self.y }, activeMap),
     );
   }
 
   function atAdminTable(): boolean {
     const self = myPlayer();
-    return Boolean(self && !gameSnapshot?.ventId && nearAdminTable({ x: self.x, y: self.y }));
+    return Boolean(
+      self && !gameSnapshot?.ventId && nearAdminTable({ x: self.x, y: self.y }, activeMap),
+    );
   }
 
   function openMonitor(mode: 'cams' | 'admin') {
@@ -1009,7 +1247,7 @@
 
   function ensureDiscoveryAttached() {
     if (demoMode) return;
-    if (connection && (!isHost || privateRoom || Boolean(simulation?.getState()))) return;
+    if (connection && (!isHost || privateRoom || matchInProgress())) return;
     if (!directory) {
       directory = attachDiscovery((entries) => (publicLobbies = entries));
     }
@@ -1063,7 +1301,7 @@
   }
 
   function announceRoom() {
-    if (connection && isHost && !privateRoom && !demoMode && !simulation?.getState()) {
+    if (connection && isHost && !privateRoom && !demoMode && !matchInProgress()) {
       ensureDiscoveryAttached();
       directory?.announce({
         code,
@@ -1100,6 +1338,7 @@
       hostPeerId = host ? connection.id : '';
       isHost = host;
       chat = [];
+      lobbyChatOpen = false;
       kickedPeers = [];
       peerLastSeen.clear();
       peerJoinedAt.clear();
@@ -1108,13 +1347,16 @@
       transportMode = connection.getTransportMode();
       liveDiagnostics = connection.getDiagnostics();
       lastPong = Date.now();
-      players = [{ id: connection.id, name, color, ready: host, host }];
+      players = [{ id: connection.id, name, color, cosmetics, ready: host, host }];
       simulation = host ? createHostSimulation(connection.id) : null;
+      if (host && simulation) {
+        simulation.enterLobby();
+      }
       connection.onMessage(apply);
       connection.onTransportChange?.((mode) => {
         transportMode = mode;
         liveDiagnostics = connection?.getDiagnostics() ?? null;
-        if (gameSnapshot) return;
+        if (gameSnapshot && gameSnapshot.phase !== 'lobby') return;
         if (mode === 'offline' && players.length <= 1) {
           status = 'Unable to reach relays — check Settings → Network or custom TURN.';
           return;
@@ -1124,7 +1366,7 @@
         }
       });
       connection.onPeerJoin((peer) => {
-        if (!gameSnapshot && isConnectionStatus(status)) {
+        if ((!gameSnapshot || gameSnapshot.phase === 'lobby') && isConnectionStatus(status)) {
           status = players.length > 1 ? formatConnectedStatus(code, players.length) : 'Player found — syncing lobby…';
         }
         if (isHost) {
@@ -1134,7 +1376,16 @@
           connection?.send({ type: 'ping', sentAt: now }, peer);
           sync();
         } else {
-          connection?.send({ type: 'hello', version: CLIENT_VERSION, name, color }, peer);
+          connection?.send(
+            {
+              type: 'hello',
+              version: CLIENT_VERSION,
+              name,
+              color,
+              cosmetics: cosmetics as unknown as import('trystero').JsonValue,
+            } as unknown as PeerData,
+            peer,
+          );
         }
       });
       connection.onPeerLeave((peer) => {
@@ -1221,16 +1472,40 @@
             removeDisconnectedPeer(staleId);
           }
         } else if (!gameSnapshot && (!hostPeerId || !players.some((player) => player.id === me))) {
-          connection.send({ type: 'hello', version: CLIENT_VERSION, name, color });
+          connection.send(
+            {
+              type: 'hello',
+              version: CLIENT_VERSION,
+              name,
+              color,
+              cosmetics: cosmetics as unknown as import('trystero').JsonValue,
+            } as unknown as PeerData,
+          );
         }
         connection.send({ type: 'ping', sentAt: now });
       }, 2_000);
       if (!host) {
-        connection.send({ type: 'hello', version: CLIENT_VERSION, name, color });
+        connection.send(
+          {
+            type: 'hello',
+            version: CLIENT_VERSION,
+            name,
+            color,
+            cosmetics: cosmetics as unknown as import('trystero').JsonValue,
+          } as unknown as PeerData,
+        );
         connection.send({ type: 'ping', sentAt: Date.now() });
         window.setTimeout(() => {
           if (connection && !demoMode && !isHost && !hostPeerId && !gameSnapshot) {
-            connection.send({ type: 'hello', version: CLIENT_VERSION, name, color });
+            connection.send(
+              {
+                type: 'hello',
+                version: CLIENT_VERSION,
+                name,
+                color,
+                cosmetics: cosmetics as unknown as import('trystero').JsonValue,
+              } as unknown as PeerData,
+            );
           }
         }, 1_000);
       }
@@ -1249,7 +1524,7 @@
 
   function sendChat(event: SubmitEvent) {
     event.preventDefault();
-    if (gameSnapshot && !myPlayer()?.alive) return;
+    if (gameSnapshot && gameSnapshot.phase !== 'lobby' && !myPlayer()?.alive) return;
     const text = chatDraft.trim().slice(0, 240);
     if (!text || (!connection && !demoMode)) return;
     if (Date.now() - lastLocalChat < 450) return;
@@ -1445,75 +1720,90 @@
     {@const canUseAdmin = atAdminTable()}
     {@const canUseGeneral =
       Boolean(canUsePowerSwitch || nearTaskStation || canUseCams || canUseAdmin)}
-    {@const myTaskList = STATION_MAP.tasks.filter((t) => assignedTasks.includes(t.id))}
+    {@const myTaskList = activeMap.tasks.filter((t) => assignedTasks.includes(t.id))}
+    {@const powerRoomName = roomNameById(activeMap, activeMap.powerSwitch.room)}
+    {@const isDropshipLobby = gameSnapshot.phase === 'lobby'}
+    {@const nearLaptopNow = isDropshipLobby && selfActor ? nearCustomizeLaptop({ x: selfActor.x, y: selfActor.y }) : false}
+    {@const totalSegments = Math.max(4, Math.min(12, gameSnapshot.tasksTotal || 8))}
+    {@const filledSegments = gameSnapshot.tasksTotal ? Math.round((gameSnapshot.tasksDone / gameSnapshot.tasksTotal) * totalSegments) : 0}
 
     <section class="game-screen">
-      <header class="game-header">
-        <div class="header-sector">
-          <h2>{gameSnapshot.phase === 'ended' ? 'Mission Complete' : gameSnapshot.roomName}</h2>
-          <span
-            class="role-label"
-            class:impostor={ownRole === 'impostor'}
-            class:ghost={!selfAlive}
-          >
-            {!selfAlive
-              ? `GHOST · ${ownRole === 'impostor' ? 'IMPOSTOR' : 'CREW'}`
-              : ownRole === 'impostor'
-                ? 'IMPOSTOR'
-                : 'CREWMATE'}
-          </span>
-          <span class="sector-meta">· ROOM {code} · {gameSnapshot.message}</span>
-        </div>
+      {#if !isDropshipLobby}
+        <header class="game-header">
+          <div class="header-sector">
+            <div class="au-taskbar-wrap" aria-label={`Total tasks completed ${gameSnapshot.tasksDone} of ${gameSnapshot.tasksTotal}`}>
+              <div class="au-taskbar-label">
+                <span>TOTAL TASKS COMPLETED</span>
+                <strong>{gameSnapshot.tasksDone}/{gameSnapshot.tasksTotal}</strong>
+              </div>
+              <div class="au-taskbar-segments">
+                {#each Array.from({ length: totalSegments }, (_, idx) => idx) as segIdx (segIdx)}
+                  <i class:filled={segIdx < filledSegments}></i>
+                {/each}
+              </div>
+            </div>
 
-        <div class="task-readout">
-          <span>TOTAL TASKS</span>
-          <div class="progress">
-            <i
-              style={`--progress:${gameSnapshot.tasksTotal ? (gameSnapshot.tasksDone / gameSnapshot.tasksTotal) * 100 : 0}%`}
-            ></i>
+            <div class="sector-title-pill">
+              <h2>{gameSnapshot.phase === 'ended' ? 'Mission Complete' : gameSnapshot.roomName}</h2>
+              <span
+                class="role-label"
+                class:impostor={ownRole === 'impostor'}
+                class:ghost={!selfAlive}
+              >
+                {!selfAlive
+                  ? `Ghost · ${ownRole === 'impostor' ? 'Impostor' : 'Crew'}`
+                  : ownRole === 'impostor'
+                    ? 'Impostor'
+                    : 'Crewmate'}
+              </span>
+              <span class="sector-meta">{activeMap.name} · {code}</span>
+            </div>
           </div>
-          <strong>{gameSnapshot.tasksDone}/{gameSnapshot.tasksTotal}</strong>
-        </div>
 
-        <div class="header-controls">
-          <PingIndicator
-            {rttMs}
-            {transportMode}
-            {demoMode}
-            {isHost}
-            peerCount={players.length}
-            onClick={() => openSettings('network')}
-          />
-          {#if demoMode && gameSnapshot.phase === 'playing'}
+          <div class="header-controls">
+            <PingIndicator
+              {rttMs}
+              {transportMode}
+              {demoMode}
+              {isHost}
+              peerCount={players.length}
+              onClick={() => openSettings('network')}
+            />
+            {#if demoMode && gameSnapshot.phase === 'playing'}
+              <button
+                type="button"
+                class="hdr-btn"
+                class:active-fx={demoFxMenuOpen}
+                onclick={() => (demoFxMenuOpen = !demoFxMenuOpen)}
+              >
+                FX Tester
+              </button>
+            {/if}
             <button
+              type="button"
               class="hdr-btn"
-              class:active-fx={demoFxMenuOpen}
-              onclick={() => (demoFxMenuOpen = !demoFxMenuOpen)}
+              onclick={() => {
+                if (activeMonitor) closeMonitor();
+                minimapOpen = !minimapOpen;
+                if (minimapOpen) move(0, 0);
+              }}
             >
-              FX TESTER
+              {minimapOpen ? 'Close Map' : 'Map'}
             </button>
-          {/if}
-          <button
-            class="hdr-btn"
-            onclick={() => {
-              minimapOpen = !minimapOpen;
-              if (minimapOpen) move(0, 0);
-            }}
-          >
-            {minimapOpen ? 'CLOSE MAP' : 'MAP (TAB)'}
-          </button>
-          <button class="hdr-btn" onclick={toggleFullscreen}>
-            {isFullscreen ? 'EXIT FULL' : 'FULLSCREEN (F)'}
-          </button>
-          <button
-            class="hdr-btn"
-            onclick={() => openSettings('themes')}
-          >
-            SETTINGS
-          </button>
-          <button class="hdr-btn leave" onclick={exitRoom}>LEAVE</button>
-        </div>
-      </header>
+            <button type="button" class="hdr-btn hide-mobile" onclick={toggleFullscreen}>
+              {isFullscreen ? 'Exit Full' : 'Fullscreen'}
+            </button>
+            <button
+              type="button"
+              class="hdr-btn"
+              onclick={() => openSettings('themes')}
+            >
+              Settings
+            </button>
+            <button type="button" class="hdr-btn leave" onclick={exitRoom}>Leave</button>
+          </div>
+        </header>
+      {/if}
 
       <div class="game-viewport">
         <GameCanvas
@@ -1528,6 +1818,7 @@
             localInput,
             ackSeq: gameSnapshot.ackSeq,
             phase: gameSnapshot.phase,
+            mapId: activeMapId,
             assignedTasks,
             completedTasks: localCompleted,
             allies,
@@ -1541,6 +1832,8 @@
                 minimapOpen ||
                 activeMonitor ||
                 settingsOpen ||
+                customizeOpen ||
+                cosmicubesOpen ||
                 activeRoleReveal ||
                 activeKillCutscene ||
                 demoEndPreview ||
@@ -1555,13 +1848,52 @@
           onMove={move}
         />
 
+        {#if isDropshipLobby}
+          <LobbyScreen
+            {code}
+            {demoMode}
+            {isHost}
+            {me}
+            {players}
+            {gameSettings}
+            {privateRoom}
+            bind:demoRoleChoice
+            {chat}
+            bind:chatDraft
+            bind:chatOpen={lobbyChatOpen}
+            nearLaptop={nearLaptopNow}
+            {status}
+            {isFullscreen}
+            {rttMs}
+            {transportMode}
+            showDesktopHint={prefs.touch.mode !== 'always'}
+            onCopyInvite={copyInvite}
+            onShareInvite={shareInvite}
+            onTogglePrivate={() => {
+              if (!isHost) return;
+              privateRoom = !privateRoom;
+              sync();
+            }}
+            onKick={(target) => sendAction('kick', { target })}
+            onStartGame={startGame}
+            onToggleReady={toggleReady}
+            onSendChat={sendChat}
+            onOpenCustomize={(tab = 'color') => openCustomize(tab)}
+            onOpenCosmicubes={() => openCosmicubes()}
+            onOpenSettings={() => openSettings('themes')}
+            onOpenNetwork={() => openSettings('network')}
+            onToggleFullscreen={toggleFullscreen}
+            onExit={exitRoom}
+          />
+        {/if}
+
         {#if gameSnapshot.phase === 'playing'}
           <aside class="floating-tasks">
-            <button class="tasks-toggle" onclick={() => (tasksExpanded = !tasksExpanded)}>
+            <button type="button" class="tasks-toggle" onclick={() => (tasksExpanded = !tasksExpanded)}>
               <span>
                 {ownRole === 'impostor'
-                  ? 'IMPOSTOR BRIEF'
-                  : `TASKS (${localCompleted.length}/${myTaskList.length})`}
+                  ? 'Impostor Brief'
+                  : `Tasks (${localCompleted.length}/${myTaskList.length})`}
               </span>
               <span>{tasksExpanded ? '−' : '+'}</span>
             </button>
@@ -1570,14 +1902,14 @@
               <div class="tasks-body">
                 {#if ownRole === 'impostor'}
                   <p class="impostor-brief">
-                    Sabotage lights in Electrical, travel vents with E, and eliminate crewmates.
+                    Sabotage lights in {powerRoomName}, travel vents with E, and eliminate crewmates.
                   </p>
                 {:else}
                   {#each myTaskList as taskItem (taskItem.id)}
                     {@const done = localCompleted.includes(taskItem.id)}
                     <div class="task-line" class:done>
                       <span>{done ? '✓ ' : ''}{taskItem.name}</span>
-                      <small>{roomNameById(STATION_MAP, taskItem.room)}</small>
+                      <small>{roomNameById(activeMap, taskItem.room)}</small>
                     </div>
                   {/each}
                 {/if}
@@ -1596,24 +1928,40 @@
 
         {#if gameSnapshot.sabotageActive && gameSnapshot.phase === 'playing'}
           <div class="alert-banner">
-            LIGHTS SABOTAGED · RESTORE POWER IN ELECTRICAL
+            Lights sabotaged · Restore power in {powerRoomName}
           </div>
         {:else if gameSnapshot.phase === 'playing' && currentInsideVent}
           <div class="alert-banner vent">
-            <span>IN {roomNameById(STATION_MAP, currentInsideVent.room).toUpperCase()} VENT · </span>
-            <strong class:urgent={ventSec <= 5}>{ventSec}s LEFT</strong>
+            <span>In {roomNameById(activeMap, currentInsideVent.room)} vent · </span>
+            <strong class:urgent={ventSec <= 5}>{ventSec}s left</strong>
           </div>
         {/if}
 
-        <div class="map-label" class:with-joystick={prefs.touchPadMode === 'always'}>
-          WASD · E USE · TAB MAP · F FULLSCREEN
-        </div>
+        {#if gameSnapshot.phase === 'playing'}
+          <div
+            class="map-label"
+            class:with-joystick={prefs.touch.mode === 'always' && prefs.touch.handedness === 'left-stick'}
+          >
+            WASD Move · E Use · Tab Map · F Fullscreen
+          </div>
+        {/if}
 
-        {#if gameSnapshot.phase === 'playing' && prefs.touchPadMode !== 'off'}
+        {#if (gameSnapshot.phase === 'playing' || isDropshipLobby) && prefs.touch.mode !== 'off'}
           <TouchJoystick
-            alwaysVisible={prefs.touchPadMode === 'always'}
+            config={prefs.touch}
             disabled={Boolean(
-              currentInsideVent || taskOpen || minimapOpen || activeMonitor || settingsOpen,
+              currentInsideVent ||
+                taskOpen ||
+                minimapOpen ||
+                activeMonitor ||
+                settingsOpen ||
+                customizeOpen ||
+                cosmicubesOpen ||
+                activeRoleReveal ||
+                activeKillCutscene ||
+                gameSnapshot.meeting ||
+                demoEndPreview ||
+                demoMeetingPreview,
             )}
             onMove={move}
             onActiveChange={(active) => (joystickActive = active)}
@@ -1624,31 +1972,40 @@
           <div class="vent-radial-ring" aria-label="Linked vent directions">
             {#each linkedVentsFor(currentInsideVent) as dest (dest.id)}
               <button
+                type="button"
                 class="vent-arrow-btn"
                 style={ventDirectionStyle(currentInsideVent, dest)}
-                title={`Travel to ${roomNameById(STATION_MAP, dest.room)}`}
+                title={`Travel to ${roomNameById(activeMap, dest.room)}`}
                 onclick={() => {
                   playUiTone(480);
+                  triggerTouchHaptic(12);
                   sendAction('vent', { target: dest.id });
                 }}
               >
                 <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                   <path d="M5 10h9V6l7 6-7 6v-4H5z" />
                 </svg>
-                <span>{roomNameById(STATION_MAP, dest.room).toUpperCase()}</span>
+                <span>{roomNameById(activeMap, dest.room)}</span>
               </button>
             {/each}
           </div>
         {/if}
 
         {#if gameSnapshot.phase === 'playing'}
-          <div class="hud-actions-dock" aria-label="Player actions">
+          <div
+            class="hud-actions-dock"
+            class:left-dock={prefs.touch.handedness === 'right-stick'}
+            style={`--hud-btn-scale:${prefs.touch.buttonScale};--hud-opacity:${prefs.touch.opacity}`}
+            aria-label="Player actions"
+          >
             {#if ownRole === 'crew' || canUseCams || canUseAdmin}
               <button
+                type="button"
                 class="hud-btn use-btn"
                 class:is-ready={canUseGeneral}
                 disabled={!canUseGeneral}
                 onclick={() => {
+                  triggerTouchHaptic(10);
                   if (canUsePowerSwitch) {
                     move(0, 0);
                     taskOpen = LIGHTS_SABOTAGE_TASK;
@@ -1664,31 +2021,32 @@
                 </svg>
                 <span>
                   {canUsePowerSwitch
-                    ? 'FIX'
+                    ? 'Fix'
                     : nearTaskStation
-                      ? 'USE'
+                      ? 'Use'
                       : canUseCams
-                        ? 'CAMS'
+                        ? 'Cams'
                         : canUseAdmin
-                          ? 'ADMIN'
-                          : 'USE'}
+                          ? 'Admin'
+                          : 'Use'}
                 </span>
               </button>
             {/if}
 
             {#if selfAlive && ownRole === 'impostor'}
               {#if currentInsideVent}
-                <button class="hud-btn vent-btn is-ready" onclick={() => sendAction('exit-vent')}>
+                <button type="button" class="hud-btn vent-btn is-ready" onclick={() => sendAction('exit-vent')}>
                   <span class="hud-timer-badge" class:urgent={ventSec <= 5}>{ventSec}s</span>
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
                     <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
                     <polyline points="16 17 21 12 16 7" />
                     <line x1="21" y1="12" x2="9" y2="12" />
                   </svg>
-                  <span>EXIT</span>
+                  <span>Exit</span>
                 </button>
               {:else}
                 <button
+                  type="button"
                   class="hud-btn vent-btn"
                   class:is-ready={Boolean(nearVentGrate)}
                   disabled={!nearVentGrate}
@@ -1700,12 +2058,13 @@
                     <line x1="12" y1="8" x2="12" y2="16" />
                     <line x1="16" y1="8" x2="16" y2="16" />
                   </svg>
-                  <span>VENT</span>
+                  <span>Vent</span>
                 </button>
               {/if}
 
               {#if gameSettings.visionSabotage}
                 <button
+                  type="button"
                   class="hud-btn sabotage-btn"
                   class:is-ready={!gameSnapshot.sabotageActive && sabotageSec === 0}
                   disabled={gameSnapshot.sabotageActive || sabotageSec > 0}
@@ -1714,7 +2073,7 @@
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
                     <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
                   </svg>
-                  <span>SABO</span>
+                  <span>Sabo</span>
                   {#if sabotageSec > 0 && !gameSnapshot.sabotageActive}
                     <span class="hud-cooldown">{sabotageSec}</span>
                   {/if}
@@ -1722,6 +2081,7 @@
               {/if}
 
               <button
+                type="button"
                 class="hud-btn kill-btn"
                 class:is-ready={killSec === 0 && Boolean(nearKillTarget)}
                 disabled={killSec > 0 || !nearKillTarget}
@@ -1734,7 +2094,7 @@
                   <line x1="2" y1="12" x2="6" y2="12" />
                   <line x1="18" y1="12" x2="22" y2="12" />
                 </svg>
-                <span>KILL</span>
+                <span>Kill</span>
                 {#if killSec > 0}
                   <span class="hud-cooldown">{killSec}</span>
                 {/if}
@@ -1743,6 +2103,7 @@
 
             {#if selfAlive}
               <button
+                type="button"
                 class="hud-btn report-btn"
                 class:is-ready={Boolean(nearDeadBody)}
                 disabled={!nearDeadBody}
@@ -1752,10 +2113,11 @@
                   <path d="M3 11l18-5v12L3 13v-2z" />
                   <path d="M11.6 16.8a3 3 0 1 1-5.8-1.6" />
                 </svg>
-                <span>REPORT</span>
+                <span>Report</span>
               </button>
 
               <button
+                type="button"
                 class="hud-btn emergency-btn"
                 class:is-ready={canCallEmergency}
                 disabled={!canCallEmergency}
@@ -1767,7 +2129,7 @@
                   <line x1="5.5" y1="6.5" x2="7" y2="8" />
                   <line x1="18.5" y1="6.5" x2="17" y2="8" />
                 </svg>
-                <span>CALL</span>
+                <span>Call</span>
               </button>
             {/if}
           </div>
@@ -1833,6 +2195,7 @@
           <KillCutsceneOverlay
             killEvent={activeKillCutscene.event}
             perspective={activeKillCutscene.perspective}
+            reducedMotion={prefs.reducedMotion}
             onDone={() => (activeKillCutscene = null)}
           />
         {/if}
@@ -1858,9 +2221,11 @@
           <EndOverlay
             winner={effectiveWinner}
             ownRole={effectiveRole}
+            mapName={activeMap.name}
+            rewardSummary={previewActive ? null : matchRewardBanner}
             message={demoEndPreview
               ? effectiveWinner === 'crew'
-                ? 'The crew secured the station.'
+                ? `The crew secured ${activeMap.name}.`
                 : 'The impostors took control.'
               : gameSnapshot.message}
             revealedRoles={previewRoles}
@@ -1917,6 +2282,7 @@
 
       {#if minimapOpen}
         <MinimapModal
+          mapId={activeMapId}
           selfPos={selfActor ? { x: selfActor.x, y: selfActor.y } : null}
           selfColor={selfActor?.color ?? color}
           {assignedTasks}
@@ -1929,8 +2295,9 @@
 
       {#if activeMonitor === 'cams'}
         <SecurityCamsModal
+          mapId={activeMapId}
           feeds={gameSnapshot.camFeeds ??
-            (STATION_MAP.cameras ?? []).map((cam) => ({
+            (activeMap.cameras ?? []).map((cam) => ({
               ...cam,
               players: [],
               bodies: [],
@@ -1940,6 +2307,7 @@
         />
       {:else if activeMonitor === 'admin'}
         <AdminMapModal
+          mapId={activeMapId}
           roomCounts={gameSnapshot.adminCounts ?? {}}
           onClose={closeMonitor}
         />
@@ -1950,43 +2318,101 @@
       bind:name
       bind:codeInput
       {color}
+      {cosmetics}
+      {progression}
       {status}
       {publicLobbies}
       {isFullscreen}
       onChooseColor={chooseHomeColor}
       onConnect={connect}
       onStartDemo={startDemoLobby}
-      onOpenSettings={() => openSettings('themes')}
-      onToggleFullscreen={toggleFullscreen}
-    />
-  {:else}
-    <LobbyScreen
-      {code}
-      {demoMode}
-      {isHost}
-      {me}
-      {players}
-      bind:gameSettings
-      bind:privateRoom
-      bind:demoRoleChoice
-      {chat}
-      bind:chatDraft
-      {status}
-      {isFullscreen}
-      {rttMs}
-      {transportMode}
-      onCopyInvite={copyInvite}
-      onShareInvite={shareInvite}
-      onChooseColor={chooseColor}
-      onSync={sync}
-      onKick={(target) => sendAction('kick', { target })}
-      onStartGame={startGame}
-      onToggleReady={toggleReady}
-      onSendChat={sendChat}
+      onOpenCustomize={() => openCustomize('color')}
+      onOpenCosmicubes={() => openCosmicubes()}
       onOpenSettings={() => openSettings('themes')}
       onOpenNetwork={() => openSettings('network')}
       onToggleFullscreen={toggleFullscreen}
-      onExit={exitRoom}
+    />
+  {:else}
+    <section class="game-screen">
+      <div class="game-viewport">
+        <LobbyScreen
+          {code}
+          {demoMode}
+          {isHost}
+          {me}
+          {players}
+          {gameSettings}
+          {privateRoom}
+          bind:demoRoleChoice
+          {chat}
+          bind:chatDraft
+          bind:chatOpen={lobbyChatOpen}
+          nearLaptop={false}
+          {status}
+          {isFullscreen}
+          {rttMs}
+          {transportMode}
+          showDesktopHint={prefs.touch.mode !== 'always'}
+          onCopyInvite={copyInvite}
+          onShareInvite={shareInvite}
+          onTogglePrivate={() => {
+            if (!isHost) return;
+            privateRoom = !privateRoom;
+            sync();
+          }}
+          onKick={(target) => sendAction('kick', { target })}
+          onStartGame={startGame}
+          onToggleReady={toggleReady}
+          onSendChat={sendChat}
+          onOpenCustomize={(tab = 'color') => openCustomize(tab)}
+          onOpenCosmicubes={() => openCosmicubes()}
+          onOpenSettings={() => openSettings('themes')}
+          onOpenNetwork={() => openSettings('network')}
+          onToggleFullscreen={toggleFullscreen}
+          onExit={exitRoom}
+        />
+      </div>
+    </section>
+  {/if}
+
+  {#if customizeOpen}
+    <CustomizeModal
+      playerName={name}
+      {color}
+      {cosmetics}
+      {progression}
+      players={connection || demoMode ? players : []}
+      {me}
+      isHost={connection || demoMode ? isHost : true}
+      gameSettings={connection || demoMode ? gameSettings : undefined}
+      {privateRoom}
+      initialTab={customizeTab}
+      onChooseColor={(swatch) => {
+        if (connection || demoMode) chooseColor(swatch);
+        else chooseHomeColor(swatch);
+      }}
+      onChooseCosmetic={applyCosmeticChange}
+      onUpdateGameSettings={handleUpdateGameSettings}
+      onOpenCosmicubes={(cubeId) => {
+        customizeOpen = false;
+        openCosmicubes(cubeId);
+      }}
+      onClose={() => (customizeOpen = false)}
+    />
+  {/if}
+
+  {#if cosmicubesOpen}
+    <CosmicubesModal
+      playerName={name}
+      {color}
+      {cosmetics}
+      {progression}
+      initialCubeId={cosmicubesFocusId}
+      onUnlockCube={handleUnlockCube}
+      onActivateCube={handleActivateCube}
+      onUnlockNode={handleUnlockNode}
+      onEquipCosmetic={applyCosmeticChange}
+      onClose={() => (cosmicubesOpen = false)}
     />
   {/if}
 
@@ -2015,7 +2441,4 @@
     />
   {/if}
 
-  <footer>
-    <span>THE SKELD</span><span>14-ROOM STARSHIP · WEBRTC P2P</span><span>BUILD {CLIENT_VERSION}</span>
-  </footer>
 </main>

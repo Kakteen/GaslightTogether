@@ -5,8 +5,6 @@ export type ThemeId =
   | 'amber-terminal'
   | 'void-cobalt';
 
-export type TouchPadMode = 'auto' | 'always' | 'off';
-
 export interface ThemeDefinition {
   id: ThemeId;
   name: string;
@@ -215,10 +213,26 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
   },
 };
 
+export type TouchPadMode = 'auto' | 'always' | 'off';
+export type TouchControlStyle = 'dynamic' | 'fixed' | 'dpad';
+export type TouchHandedness = 'left-stick' | 'right-stick';
+
+export interface TouchControlConfig {
+  mode: TouchPadMode;
+  style: TouchControlStyle;
+  handedness: TouchHandedness;
+  stickScale: number;
+  buttonScale: number;
+  opacity: number;
+  deadzone: number;
+  haptics: boolean;
+}
+
 export interface AppPreferences {
   theme: ThemeId;
   showRoomLabels: boolean;
   touchPadMode: TouchPadMode;
+  touch: TouchControlConfig;
   reducedMotion: boolean;
   highContrastOutlines: boolean;
   muted: boolean;
@@ -226,43 +240,92 @@ export interface AppPreferences {
 
 const PREFS_KEY = 'gaslighttogether-prefs-v1';
 
+export const DEFAULT_TOUCH_CONFIG: TouchControlConfig = {
+  mode: 'auto',
+  style: 'dynamic',
+  handedness: 'left-stick',
+  stickScale: 1,
+  buttonScale: 1,
+  opacity: 0.88,
+  deadzone: 8,
+  haptics: true,
+};
+
 export const DEFAULT_PREFS: AppPreferences = {
   theme: 'aegis-orbital',
   showRoomLabels: true,
   touchPadMode: 'auto',
+  touch: { ...DEFAULT_TOUCH_CONFIG },
   reducedMotion: false,
   highContrastOutlines: false,
   muted: false,
 };
 
+function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, num));
+}
+
+export function normalizeTouchConfig(
+  raw: Partial<TouchControlConfig> | undefined,
+  legacyMode?: TouchPadMode,
+): TouchControlConfig {
+  const modeRaw = raw?.mode ?? legacyMode;
+  const mode: TouchPadMode =
+    modeRaw === 'always' || modeRaw === 'off' ? modeRaw : 'auto';
+  const style: TouchControlStyle =
+    raw?.style === 'fixed' || raw?.style === 'dpad' ? raw.style : 'dynamic';
+  const handedness: TouchHandedness =
+    raw?.handedness === 'right-stick' ? 'right-stick' : 'left-stick';
+  return {
+    mode,
+    style,
+    handedness,
+    stickScale: Number(clampNumber(raw?.stickScale, 0.75, 1.35, DEFAULT_TOUCH_CONFIG.stickScale).toFixed(2)),
+    buttonScale: Number(clampNumber(raw?.buttonScale, 0.75, 1.35, DEFAULT_TOUCH_CONFIG.buttonScale).toFixed(2)),
+    opacity: Number(clampNumber(raw?.opacity, 0.4, 1, DEFAULT_TOUCH_CONFIG.opacity).toFixed(2)),
+    deadzone: Math.round(clampNumber(raw?.deadzone, 4, 20, DEFAULT_TOUCH_CONFIG.deadzone)),
+    haptics: typeof raw?.haptics === 'boolean' ? raw.haptics : DEFAULT_TOUCH_CONFIG.haptics,
+  };
+}
+
 export function loadPreferences(): AppPreferences {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
-    if (!raw) return { ...DEFAULT_PREFS };
+    if (!raw) return { ...DEFAULT_PREFS, touch: { ...DEFAULT_TOUCH_CONFIG } };
     const parsed = JSON.parse(raw) as Partial<AppPreferences>;
     const theme = parsed.theme && parsed.theme in THEMES ? parsed.theme : DEFAULT_PREFS.theme;
-    const touchPadMode: TouchPadMode =
+    const legacyMode: TouchPadMode =
       parsed.touchPadMode === 'always' || parsed.touchPadMode === 'off'
         ? parsed.touchPadMode
         : 'auto';
+    const touch = normalizeTouchConfig(parsed.touch, legacyMode);
     return {
       theme,
       showRoomLabels:
         typeof parsed.showRoomLabels === 'boolean'
           ? parsed.showRoomLabels
           : DEFAULT_PREFS.showRoomLabels,
-      touchPadMode,
+      touchPadMode: touch.mode,
+      touch,
       reducedMotion: Boolean(parsed.reducedMotion),
       highContrastOutlines: Boolean(parsed.highContrastOutlines),
       muted: Boolean(parsed.muted),
     };
   } catch {
-    return { ...DEFAULT_PREFS };
+    return { ...DEFAULT_PREFS, touch: { ...DEFAULT_TOUCH_CONFIG } };
   }
 }
 
 export function savePreferences(prefs: AppPreferences): void {
-  localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+  localStorage.setItem(
+    PREFS_KEY,
+    JSON.stringify({
+      ...prefs,
+      touchPadMode: prefs.touch.mode,
+    }),
+  );
 }
 
 export function applyThemeToDocument(prefs: AppPreferences): ThemeDefinition {

@@ -1,5 +1,9 @@
+import airshipMapData from '../maps/airship.json';
+import dropshipMapData from '../maps/dropship.json';
+import miraMapData from '../maps/mira.json';
+import polusMapData from '../maps/polus.json';
 import mapData from '../maps/station.json';
-import type { Vec2 } from './types';
+import type { MapId, Vec2 } from './types';
 
 export interface Rect {
   x: number;
@@ -64,7 +68,8 @@ export type ObstacleKind =
   | 'helm'
   | 'seat'
   | 'shields-core'
-  | 'capacitor';
+  | 'capacitor'
+  | (string & {});
 
 export interface MapObstacle {
   id: string;
@@ -79,9 +84,12 @@ export interface MapObstacle {
   blocksVision: boolean;
 }
 
+export type MapEnvironment = 'space' | 'sky' | 'snow' | 'clouds';
+
 export interface GameMap {
   id: string;
   name: string;
+  environment?: MapEnvironment;
   tileSize: number;
   width: number;
   height: number;
@@ -89,6 +97,7 @@ export interface GameMap {
   powerSwitch: StationPoint;
   securityTerminal?: StationPoint;
   adminTable?: StationPoint;
+  customizeLaptop?: StationPoint;
   cafeteriaSpawns: Vec2[];
   hullPolygon?: Vec2[];
   thrusters?: ThrusterPoint[];
@@ -101,7 +110,81 @@ export interface GameMap {
   vents: VentPoint[];
 }
 
-export const STATION_MAP: GameMap = mapData as GameMap;
+export const STATION_MAP: GameMap = { ...(mapData as GameMap), environment: 'space' };
+export const DROPSHIP_MAP: GameMap = dropshipMapData as GameMap;
+export const MIRA_MAP: GameMap = miraMapData as GameMap;
+export const POLUS_MAP: GameMap = polusMapData as GameMap;
+export const AIRSHIP_MAP: GameMap = airshipMapData as GameMap;
+
+export const MAPS: Record<MapId, GameMap> = {
+  skeld: STATION_MAP,
+  mira: MIRA_MAP,
+  polus: POLUS_MAP,
+  airship: AIRSHIP_MAP,
+};
+
+export interface MapOption {
+  id: MapId;
+  name: string;
+  subtitle: string;
+  roomCount: number;
+  accent: string;
+  environment: MapEnvironment;
+}
+
+export const MAP_OPTIONS: MapOption[] = [
+  {
+    id: 'skeld',
+    name: 'The Skeld',
+    subtitle: 'Classic orbital starship with tight corridors',
+    roomCount: STATION_MAP.rooms.length,
+    accent: '#38bdf8',
+    environment: 'space',
+  },
+  {
+    id: 'mira',
+    name: 'MIRA HQ',
+    subtitle: 'High-altitude sky base with interconnected vents',
+    roomCount: MIRA_MAP.rooms.length,
+    accent: '#fbbf24',
+    environment: 'sky',
+  },
+  {
+    id: 'polus',
+    name: 'Polus',
+    subtitle: 'Frozen research outpost with wide snowy courtyard',
+    roomCount: POLUS_MAP.rooms.length,
+    accent: '#60a5fa',
+    environment: 'snow',
+  },
+  {
+    id: 'airship',
+    name: 'The Airship',
+    subtitle: 'Massive Toppat sky dreadnought with 16 chambers',
+    roomCount: AIRSHIP_MAP.rooms.length,
+    accent: '#f87171',
+    environment: 'clouds',
+  },
+];
+
+export function isMapId(value: unknown): value is MapId {
+  return value === 'skeld' || value === 'mira' || value === 'polus' || value === 'airship';
+}
+
+export function getMapById(id?: string | null): GameMap {
+  if (id === 'dropship') return DROPSHIP_MAP;
+  if (isMapId(id)) return MAPS[id];
+  return STATION_MAP;
+}
+
+export function nearCustomizeLaptop(pos: Vec2): boolean {
+  const laptop = DROPSHIP_MAP.customizeLaptop;
+  if (!laptop) return false;
+  return (
+    Math.hypot(pos.x - laptop.x * DROPSHIP_MAP.tileSize, pos.y - laptop.y * DROPSHIP_MAP.tileSize) <= 78
+  );
+}
+
 export const pixelWidth = (map: GameMap) => map.width * map.tileSize;
 export const pixelHeight = (map: GameMap) => map.height * map.tileSize;
 
@@ -277,7 +360,6 @@ export function lineVisible(map: GameMap, from: Vec2, to: Vec2): boolean {
         return false;
       }
     } else {
-      // Circle line intersection if any tall obstacle uses circular geometry
       const cx = obs.x * tile;
       const cy = obs.y * tile;
       const r = (obs.r ?? 0) * tile;

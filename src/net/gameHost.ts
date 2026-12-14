@@ -1,5 +1,6 @@
+import { normalizeCosmeticLoadout } from '../game/cosmetics';
 import { DEFAULT_SETTINGS } from '../game/defaults';
-import { lineVisible, roomAt, STATION_MAP } from '../game/map';
+import { DROPSHIP_MAP, getMapById, lineVisible, roomAt } from '../game/map';
 import {
   allAliveVoted,
   attemptKill,
@@ -9,9 +10,11 @@ import {
   computeAdminRoomCounts,
   computeCameraFeeds,
   createGameState,
+  createLobbyGameState,
   enterVent,
   exitVent,
   expireVents,
+  moveLobbyPlayer,
   movePlayer,
   nearAdminTable,
   nearPowerSwitch,
@@ -22,8 +25,8 @@ import {
   travelVent,
   visiblePlayerIds,
 } from '../game/rules';
-import type { ChatChannel, GameSettings, GameState } from '../game/types';
-import type { LobbyPlayer, ServerMessage, ClientMessage, VisiblePlayer } from './protocol';
+import type { ChatChannel, GameSettings, GameState, Role } from '../game/types';
+import type { ClientMessage, LobbyPlayer, ServerMessage, VisiblePlayer } from './protocol';
 import { isClientMessage } from './protocol';
 
 const TICK_MS = 33;
@@ -60,22 +63,103 @@ export class GameHost {
     return this.state;
   }
 
+  enterLobby(now = Date.now()): void {
+    this.stop();
+    this.inputs.clear();
+    this.activeMonitors.clear();
+    const settings = { ...DEFAULT_SETTINGS, ...this.settings() };
+    const roster = this.players().map(({ id, name, color, cosmetics }) => ({
+      id,
+      name,
+      color,
+      ...(cosmetics ? { cosmetics: normalizeCosmeticLoadout(cosmetics) } : {}),
+    }));
+    this.state = createLobbyGameState(this.hostId, roster, settings);
+    this.lastTick = now;
+    this.publish(now);
+    this.timer = globalThis.setInterval(() => this.tick(Date.now()), TICK_MS);
+  }
+
+  syncLobbyRoster(roster: LobbyPlayer[], now = Date.now()): void {
+    const settings = { ...DEFAULT_SETTINGS, ...this.settings() };
+    if (!this.state || this.state.phase !== 'lobby') {
+      return;
+    }
+    this.state.settings = settings;
+    this.state.mapId = settings.mapId ?? 'skeld';
+    const nextIds = new Set(roster.map((player) => player.id));
+    for (const existingId of Object.keys(this.state.players)) {
+      if (!nextIds.has(existingId)) {
+        delete this.state.players[existingId];
+        this.inputs.delete(existingId);
+      }
+    }
+    const spawns = DROPSHIP_MAP.cafeteriaSpawns;
+    roster.forEach((member, index) => {
+      const normalizedCosmetics = member.cosmetics
+        ? normalizeCosmeticLoadout(member.cosmetics)
+        : undefined;
+      const existing = this.state!.players[member.id];
+      if (existing) {
+        existing.name = member.name;
+        existing.color = member.color;
+        existing.ready = member.ready;
+        if (normalizedCosmetics) existing.cosmetics = normalizedCosmetics;
+      } else {
+        const spawn = spawns[index % spawns.length]!;
+        this.state!.players[member.id] = {
+          id: member.id,
+          name: member.name,
+          color: member.color,
+          ...(normalizedCosmetics ? { cosmetics: normalizedCosmetics } : {}),
+          role: 'crew',
+          position: {
+            x: spawn.x * DROPSHIP_MAP.tileSize,
+            y: spawn.y * DROPSHIP_MAP.tileSize,
+          },
+          facing: spawn.x >= DROPSHIP_MAP.emergencyButton.x ? -1 : 1,
+          alive: true,
+          ready: member.ready,
+          completedTasks: [],
+          assignedTasks: [],
+          emergencyUses: 0,
+          lastActionAt: 0,
+          lastVentAt: 0,
+          ventId: null,
+          ventExpiresAt: 0,
+          lastSeenAt: now,
+        };
+      }
+    });
+    this.state.version += 1;
+    this.dirty = true;
+    this.publish(now);
+  }
+
   removePlayer(id: string): void {
-    const player = this.state?.players[id];
+    if (!this.state) return;
+    if (this.state.phase === 'lobby') {
+      delete this.state.players[id];
+      this.inputs.delete(id);
+      this.dirty = true;
+      this.publish(Date.now());
+      return;
+    }
+    const player = this.state.players[id];
     if (!player) return;
     player.alive = false;
     player.ventId = null;
     player.ventExpiresAt = 0;
     this.inputs.delete(id);
     this.activeMonitors.delete(id);
-    if (this.state!.phase !== 'ended') {
-      this.state!.message = `${player.name} lost connection and was removed.`;
-      if (this.state!.phase === 'meeting' && this.state!.meeting?.phase === 'voting') {
-        if (allAliveVoted(this.state!)) {
-          this.state!.meeting.endsAt = Math.min(this.state!.meeting.endsAt, Date.now() + 900);
+    if (this.state.phase !== 'ended') {
+      this.state.message = `${player.name} lost connection and was removed.`;
+      if (this.state.phase === 'meeting' && this.state.meeting?.phase === 'voting') {
+        if (allAliveVoted(this.state)) {
+          this.state.meeting.endsAt = Math.min(this.state.meeting.endsAt, Date.now() + 900);
         }
       }
-      checkWinner(this.state!);
+      checkWinner(this.state);
     }
     this.publish(Date.now());
   }
@@ -96,6 +180,14 @@ export class GameHost {
     cloned.hostId = this.hostId;
     this.state = cloned;
     this.lastTick = now;
+
+    if (this.state.phase === 'lobby') {
+      delete this.state.players[departingHostId];
+      this.state.message = `${newHostName} is now host.`;
+      this.publish(now);
+      this.timer = globalThis.setInterval(() => this.tick(Date.now()), TICK_MS);
+      return;
+    }
 
     const departing = this.state.players[departingHostId];
     if (departing) {
@@ -119,10 +211,10 @@ export class GameHost {
     }
   }
 
-  start(now = Date.now(), forcedRoles?: Record<string, import('../game/types').Role>): boolean {
+  start(now = Date.now(), forcedRoles?: Record<string, Role>): boolean {
     const roster = this.players();
     if (
-      this.state ||
+      (this.state && this.state.phase !== 'lobby') ||
       roster.length < 4 ||
       roster.length > this.settings().maxPlayers ||
       roster.length > 10
@@ -130,9 +222,17 @@ export class GameHost {
       return false;
     const settings = { ...DEFAULT_SETTINGS, ...this.settings() };
     if (settings.impostors >= roster.length || settings.impostors < 1) return false;
+    this.stop();
+    this.inputs.clear();
+    this.activeMonitors.clear();
     this.state = createGameState(
       this.hostId,
-      roster.map(({ id, name, color }) => ({ id, name, color })),
+      roster.map(({ id, name, color, cosmetics }) => ({
+        id,
+        name,
+        color,
+        ...(cosmetics ? { cosmetics: normalizeCosmeticLoadout(cosmetics) } : {}),
+      })),
       settings,
       Math.random,
       forcedRoles,
@@ -199,6 +299,7 @@ export class GameHost {
       !isDirectionChange &&
       message.type !== 'chat' &&
       message.type !== 'color' &&
+      message.type !== 'cosmetic' &&
       now - last < 16
     )
       return;
@@ -209,6 +310,18 @@ export class GameHost {
       this.dirty = true;
       return;
     }
+    if (message.type === 'cosmetic') {
+      const normalized = normalizeCosmeticLoadout(message.cosmetics);
+      const lobbyPlayer = this.players().find((entry) => entry.id === peerId);
+      if (lobbyPlayer) lobbyPlayer.cosmetics = normalized;
+      if (this.state?.phase === 'lobby' && this.state.players[peerId]) {
+        this.state.players[peerId]!.cosmetics = normalized;
+        this.state.version += 1;
+        this.dirty = true;
+        this.publish(now);
+      }
+      return;
+    }
     if (message.type === 'chat') {
       const previousChat = this.chatTimes.get(peerId) ?? 0;
       if (now - previousChat < 450) return;
@@ -216,15 +329,16 @@ export class GameHost {
       const text = message.text.trim().slice(0, 240);
       if (!text) return;
 
-      if (!this.state) {
+      if (!this.state || this.state.phase === 'lobby') {
         const lobbyPlayer = this.players().find((entry) => entry.id === peerId);
-        if (lobbyPlayer) {
+        const sender = this.state?.players[peerId] ?? lobbyPlayer;
+        if (sender) {
           this.sendToRecipients(
             {
               type: 'chat',
               id: peerId,
-              name: lobbyPlayer.name,
-              color: lobbyPlayer.color,
+              name: sender.name,
+              color: sender.color,
               text,
               at: now,
               channel: 'crew',
@@ -257,17 +371,80 @@ export class GameHost {
     }
     if (message.type === 'ready') {
       const lobbyPlayer = this.players().find((player) => player.id === peerId);
-      if (lobbyPlayer && !this.state) lobbyPlayer.ready = message.ready;
+      if (lobbyPlayer && (!this.state || this.state.phase === 'lobby')) {
+        lobbyPlayer.ready = message.ready;
+        if (this.state?.players[peerId]) {
+          this.state.players[peerId]!.ready = message.ready;
+        }
+      }
       return;
     }
-    if (message.type === 'action' && message.action === 'start' && peerId === this.hostId)
+    if (message.type === 'action' && message.action === 'start' && peerId === this.hostId) {
       this.start(now);
-    if (message.type === 'action' && this.state) this.action(peerId, message, now);
+      return;
+    }
+    if (message.type === 'action' && this.state && this.state.phase !== 'lobby') {
+      this.action(peerId, message, now);
+    }
   }
 
   tick(now = Date.now()): void {
     const state = this.state;
     if (!state) return;
+
+    if (state.phase === 'lobby') {
+      const elapsed = Math.min(now - this.lastTick, 150);
+      this.lastTick = now;
+      let anyMoved = false;
+      for (const [id, input] of this.inputs) {
+        const player = state.players[id];
+        if (!player) continue;
+        const length = Math.hypot(input.dx, input.dy);
+        if (length === 0) continue;
+        const clampedLen = Math.min(1, length);
+        const stepX = (input.dx / length) * clampedLen * state.settings.speed * (elapsed / 1000);
+        const stepY = (input.dy / length) * clampedLen * state.settings.speed * (elapsed / 1000);
+        const movedFull = moveLobbyPlayer(
+          state,
+          id,
+          { x: player.position.x + stepX, y: player.position.y + stepY },
+          elapsed,
+          now,
+        );
+        if (movedFull) {
+          anyMoved = true;
+        } else {
+          const movedX =
+            Math.abs(stepX) > 0.05 &&
+            moveLobbyPlayer(
+              state,
+              id,
+              { x: player.position.x + stepX, y: player.position.y },
+              elapsed,
+              now,
+            );
+          if (movedX) {
+            anyMoved = true;
+          } else if (
+            Math.abs(stepY) > 0.05 &&
+            moveLobbyPlayer(
+              state,
+              id,
+              { x: player.position.x, y: player.position.y + stepY },
+              elapsed,
+              now,
+            )
+          ) {
+            anyMoved = true;
+          }
+        }
+      }
+      if (this.dirty || anyMoved || now - this.lastPublishAt >= 200) {
+        this.publish(now);
+      }
+      return;
+    }
+
     if (state.phase === 'meeting' && state.meeting && now >= state.meeting.endsAt) {
       const meeting = state.meeting;
       if (meeting.phase === 'discussion') {
@@ -287,6 +464,7 @@ export class GameHost {
       return;
     }
     if (state.phase !== 'playing') return;
+    const map = getMapById(state.settings?.mapId ?? state.mapId);
     const ventExpired = expireVents(state, now);
     const elapsed = Math.min(now - this.lastTick, 150);
     this.lastTick = now;
@@ -338,8 +516,8 @@ export class GameHost {
         if (stepX < -0.2) player.facing = -1;
         else if (stepX > 0.2) player.facing = 1;
         player.position = {
-          x: Math.max(0, Math.min(STATION_MAP.width * STATION_MAP.tileSize, player.position.x + stepX)),
-          y: Math.max(0, Math.min(STATION_MAP.height * STATION_MAP.tileSize, player.position.y + stepY)),
+          x: Math.max(0, Math.min(map.width * map.tileSize, player.position.x + stepX)),
+          y: Math.max(0, Math.min(map.height * map.tileSize, player.position.y + stepY)),
         };
       }
     }
@@ -363,6 +541,7 @@ export class GameHost {
   ): void {
     const state = this.state;
     if (!state) return;
+    const map = getMapById(state.settings?.mapId ?? state.mapId);
     if (message.action === 'kill' && message.target) attemptKill(state, id, message.target, now);
     if (message.action === 'report' && message.target) {
       if (startMeeting(state, id, 'body', now, message.target)) {
@@ -389,10 +568,10 @@ export class GameHost {
       const player = state.players[id];
       if (!player || state.phase !== 'playing' || player.ventId !== null) {
         this.activeMonitors.delete(id);
-      } else if (message.target === 'cams' && nearSecurityTerminal(player.position)) {
+      } else if (message.target === 'cams' && nearSecurityTerminal(player.position, map)) {
         this.activeMonitors.set(id, 'cams');
         this.inputs.delete(id);
-      } else if (message.target === 'admin' && nearAdminTable(player.position)) {
+      } else if (message.target === 'admin' && nearAdminTable(player.position, map)) {
         this.activeMonitors.set(id, 'admin');
         this.inputs.delete(id);
       } else {
@@ -410,7 +589,7 @@ export class GameHost {
         now >= state.sabotageCooldownEndsAt
       ) {
         state.sabotageActive = true;
-        state.message = 'LIGHTS SABOTAGED · Restore power in Electrical';
+        state.message = `LIGHTS SABOTAGED · Restore power in ${map.rooms.find((r) => r.id === map.powerSwitch.room)?.name ?? 'Electrical'}`;
       }
     }
     if (message.action === 'restore') {
@@ -420,7 +599,7 @@ export class GameHost {
         player?.alive &&
         player.role === 'crew' &&
         state.sabotageActive &&
-        nearPowerSwitch(player.position)
+        nearPowerSwitch(player.position, map)
       ) {
         state.sabotageActive = false;
         state.sabotageCooldownEndsAt = now + SABOTAGE_COOLDOWN_MS;
@@ -443,11 +622,61 @@ export class GameHost {
     this.dirty = false;
     const allPlayers = Object.values(state.players);
     const allPlayerIds = Object.keys(state.players);
+    const selectedMapId = state.settings.mapId ?? state.mapId ?? 'skeld';
+
+    if (state.phase === 'lobby') {
+      const lobbyVisible: VisiblePlayer[] = allPlayers.map((player) => ({
+        id: player.id,
+        name: player.name,
+        color: player.color,
+        ...(player.cosmetics ? { cosmetics: player.cosmetics } : {}),
+        alive: true,
+        facing: player.facing,
+        ...player.position,
+      }));
+      for (const id of allPlayerIds) {
+        const selfInput = this.inputs.get(id);
+        const message: ServerMessage = {
+          type: 'snapshot',
+          version: state.version,
+          matchId: state.matchId,
+          mapId: selectedMapId,
+          phase: 'lobby',
+          selfId: id,
+          players: lobbyVisible,
+          bodies: [],
+          vision: 1800,
+          visionScale: 1,
+          speed: state.settings.speed,
+          input: { x: selfInput?.dx ?? 0, y: selfInput?.dy ?? 0 },
+          ackSeq: selfInput?.seq ?? 0,
+          roomName: 'Dropship',
+          tasksDone: 0,
+          tasksTotal: 0,
+          ownCompletedTasks: [],
+          emergencyUsesLeft: 0,
+          killCooldownMs: 0,
+          sabotageCooldownMs: 0,
+          sabotageActive: false,
+          ventId: null,
+          ventTimeLeftMs: 0,
+          meeting: null,
+          winner: null,
+          message: state.message,
+        };
+        if (id === this.hostId) this.snapshotHandler?.(message);
+        else this.send(message, id);
+      }
+      return;
+    }
+
+    const map = getMapById(selectedMapId);
     const meetingPlayers = state.meeting
-      ? allPlayers.map(({ id: playerId, name, color, alive }) => ({
+      ? allPlayers.map(({ id: playerId, name, color, cosmetics, alive }) => ({
           id: playerId,
           name,
           color,
+          ...(cosmetics ? { cosmetics } : {}),
           alive,
         }))
       : null;
@@ -461,12 +690,11 @@ export class GameHost {
     const reporterName = state.meeting
       ? (state.players[state.meeting.reporter]?.name ?? 'Crewmate')
       : '';
-    const ghostVision = Math.hypot(STATION_MAP.width, STATION_MAP.height) * STATION_MAP.tileSize;
+    const ghostVision = Math.hypot(map.width, map.height) * map.tileSize;
     const effectiveBodyVision = state.sabotageActive
       ? state.settings.vision * VISION_SABOTAGE_SCALE
       : state.settings.vision;
 
-    // Validate open monitor proximity and compute shared Cams / Admin state lazily
     let camsActive = false;
     let hasAdminWatcher = false;
     for (const [watcherId, mode] of this.activeMonitors) {
@@ -475,8 +703,8 @@ export class GameHost {
         state.phase !== 'playing' ||
         !watcher ||
         watcher.ventId !== null ||
-        (mode === 'cams' && !nearSecurityTerminal(watcher.position)) ||
-        (mode === 'admin' && !nearAdminTable(watcher.position))
+        (mode === 'cams' && !nearSecurityTerminal(watcher.position, map)) ||
+        (mode === 'admin' && !nearAdminTable(watcher.position, map))
       ) {
         this.activeMonitors.delete(watcherId);
         continue;
@@ -503,6 +731,7 @@ export class GameHost {
           id: player.id,
           name: player.name,
           color: player.color,
+          ...(player.cosmetics ? { cosmetics: player.cosmetics } : {}),
           alive: player.alive,
           facing: player.facing,
           ...player.position,
@@ -517,17 +746,22 @@ export class GameHost {
           );
           return (
             distance <= effectiveBodyVision &&
-            lineVisible(STATION_MAP, me.position, body.position)
+            lineVisible(map, me.position, body.position)
           );
         })
-        .map((body) => ({ id: body.id, color: body.color, ...body.position }));
+        .map((body) => ({
+          id: body.id,
+          color: body.color,
+          ...(body.cosmetics ? { cosmetics: body.cosmetics } : {}),
+          ...body.position,
+        }));
       const killCooldownMs =
         me.role === 'impostor'
           ? Math.max(0, state.settings.killCooldown * 1000 - (now - me.lastActionAt))
           : 0;
       const sabotageCooldownMs =
         me.role === 'impostor' ? Math.max(0, state.sabotageCooldownEndsAt - now) : 0;
-      const currentRoom = roomAt(STATION_MAP, me.position)?.name ?? 'Corridor';
+      const currentRoom = roomAt(map, me.position)?.name ?? 'Corridor';
       const selfInput = this.inputs.get(id);
 
       const activeKillEvent =
@@ -541,6 +775,7 @@ export class GameHost {
         type: 'snapshot',
         version: state.version,
         matchId: state.matchId,
+        mapId: selectedMapId,
         phase: state.phase,
         selfId: id,
         players: visible,
